@@ -460,7 +460,16 @@ function endJob(job, result) {
   job.restart = result !== null && typeof result === 'object' && result.restart === true
   // 跑完了就没有「正在装」这一说了，留着会让最后一轮的行一直转圈。
   job.installing = []
-  job.updated = result !== null && typeof result === 'object' && Array.isArray(result.updated) ? result.updated : []
+  // extras 的单包结果（file-upgrade / repull / pin）只带 name/from/to，不带
+  // updated 数组。不归一化的话 job.json 永远记 updated:[]，面板补报「后台更新
+  // 已完成」时一个包名都说不出来。
+  const single =
+    result !== null && typeof result === 'object' && !Array.isArray(result.updated) &&
+    result.ok === true && typeof result.name === 'string' && result.name !== '' &&
+    (typeof result.to === 'string' || typeof result.head === 'object')
+      ? [{ name: result.name, ...(typeof result.from === 'string' ? { from: result.from } : {}), ...(typeof result.to === 'string' ? { to: result.to } : {}) }]
+      : []
+  job.updated = result !== null && typeof result === 'object' && Array.isArray(result.updated) ? result.updated : single
   job.failed = result !== null && typeof result === 'object' && Array.isArray(result.failed) ? result.failed : []
   if (activeJob !== null && activeJob.id === job.id) {
     activeJob = null
@@ -3903,7 +3912,7 @@ async function listExtras(ctx) {
 }
 
 /** Run one pnpm mutation under a maintenance hold, rolling back on failure. */
-async function guardedPnpm(ctx, facts, script, args) {
+async function guardedPnpm(ctx, facts, script, args, queueItem = null) {
   const backup = new Map()
   for (const file of ['package.json', 'pnpm-lock.yaml']) {
     const full = join(facts.dir, file)
@@ -3918,6 +3927,12 @@ async function guardedPnpm(ctx, facts, script, args) {
   try {
     release = await holdAgents(ctx)
   } catch {
+    // 和批量更新、file-upgrade 同一条规矩：忙时排队，空闲后自动装，而不是
+    // 让用户盯着「等它结束后再试」自己手动重试。调用方给了队列身份才排得了队。
+    if (queueItem !== null && typeof queueItem === 'object' && typeof queueItem.name === 'string') {
+      enqueueItem({ kind: 'extras', ...queueItem })
+      return { ok: true, queued: true, message: '有会话正在运行，已排队；空闲后自动装上' }
+    }
     return { ok: false, waiting: true, message: '有会话正在运行，等它结束后再试' }
   }
   let outcome
@@ -3982,8 +3997,13 @@ async function planFileUpgrade(ctx, name) {
   if (release === null || release.version === '') return { ok: false, message: '读不到官方版本号' }
   const current = installedVersion(facts.dir, name)
   if (current !== null && compareVersions(release.version, current) <= 0) {
+    // 「已经最新」是成功的一种（什么都不用做），不是失败。之前报 ok:false，
+    // 客户端 request() 一律抛错，面板把「无需升级」渲染成红色失败。
     return {
-      ok: false,
+      ok: true,
+      unchanged: true,
+      name,
+      current,
       message: `官方最新版本 ${release.version} 不高于已安装的 ${current}，无需升级`,
     }
   }
@@ -4063,6 +4083,8 @@ async function applyFileUpgrade(ctx, name) {
     return { ok: false, message: error instanceof Error ? error.message : String(error) }
   }
   if (plan.ok !== true) return plan
+  // 已是最新：不下载、不动 manifest，直接把「无需升级」当成功结果带回去。
+  if (plan.unchanged === true) return { ...plan, updated: [] }
 
   const vendor = join(facts.dir, 'vendor')
   try {
@@ -4204,6 +4226,8 @@ async function applyFileUpgrade(ctx, name) {
       name,
       from: plan.current,
       to: plan.target.version,
+      // 面板与 job.json 都按 updated 数组报「装了哪些包」；单包结果也要给一份。
+      updated: [{ name, from: plan.current, to: plan.target.version }],
       asset: plan.target.asset.name,
       bytes,
       sha256: plan.target.sha256,
@@ -4237,12 +4261,23 @@ async function applyExtras(ctx, name, action) {
     // Pin to the head commit at action time. Re-adding the same floating spec
     // lets pnpm treat the lockfile as already satisfied and silently reuse the
     // old pin, which would make 重新拉取 a no-op.
-    const result = await guardedPnpm(ctx, facts, script, [
-      'add',
-      `github:${match[1]}/${match[2]}#${head.sha}`,
-      '--save-exact',
-    ])
-    return { ...result, restart: result.hotSwap?.ok !== true, action: 'repull', head }
+    const result = await guardedPnpm(
+      ctx,
+      facts,
+      script,
+      ['add', `github:${match[1]}/${match[2]}#${head.sha}`, '--save-exact'],
+      { name, action: 'repull' },
+    )
+    // queued 时没有 hotSwap，restart 不该被算成 true；装成功才谈生效方式。
+    return {
+      ...result,
+      ...(result.queued === true ? {} : { restart: result.hotSwap?.ok !== true }),
+      action: 'repull',
+      head,
+      ...(result.ok === true && result.queued !== true
+        ? { name, to: head.sha.slice(0, 7) }
+        : {}),
+    }
   }
   if (action === 'pin') {
     if (!REMOTE_SPEC.test(spec)) return { ok: false, message: '不是压缩包安装的包' }
@@ -4256,10 +4291,25 @@ async function applyExtras(ctx, name, action) {
     // tarball installed (dsh-our-free-model runs 2.8.0 while npm says 2.1.0).
     const current = installedVersion(facts.dir, name)
     if (current !== null && compareVersions(latest, current) <= 0) {
-      return { ok: false, message: `npm 最新版本 ${latest} 不高于已安装的 ${current}，已取消（防止降级）` }
+      // 「已经最新」不是失败：报 ok:false 会被客户端 request() 抛成红色错误。
+      return { ok: true, unchanged: true, updated: [], message: `npm 最新版本 ${latest} 不高于已安装的 ${current}，无需更新（防止降级）` }
     }
-    const result = await guardedPnpm(ctx, facts, script, ['add', `${name}@${latest}`, '--save-exact'])
-    return { ...result, restart: result.hotSwap?.ok !== true, action: 'pin', latest }
+    const result = await guardedPnpm(
+      ctx,
+      facts,
+      script,
+      ['add', `${name}@${latest}`, '--save-exact'],
+      { name, action: 'pin' },
+    )
+    return {
+      ...result,
+      ...(result.queued === true ? {} : { restart: result.hotSwap?.ok !== true }),
+      action: 'pin',
+      latest,
+      ...(result.ok === true && result.queued !== true
+        ? { name, from: current ?? undefined, to: latest }
+        : {}),
+    }
   }
   if (action === 'file-upgrade') return applyFileUpgrade(ctx, name)
   return { ok: false, message: 'unknown action' }
@@ -4630,6 +4680,27 @@ async function handle(ctx, req, res) {
     if (action !== 'cancel') return send(res, 400, { ok: false, message: "action must be 'cancel'" })
     const result = cancelJob()
     return send(res, result.ok === true ? 200 : 409, result)
+  }
+  // 清空排队中的更新。宿主队列是持久化的（queue.json），面板上点「清空队列」
+  // 必须真的把它清掉，而不是只清浏览器内存里那份显示。
+  if (method === 'POST' && path === '/queue/clear') {
+    writeQueue([])
+    return send(res, 200, { ok: true, queue: [] })
+  }
+  // 面板把「会话忙时先排队」的条目交给宿主持久化：queue.json 是队列的唯一
+  // 真源，pumpQueue 每 10s 检查空闲后自动装。之前队列只存在浏览器内存里，
+  // 刷新页面就丢，「清空队列」也只清了显示。
+  if (method === 'POST' && path === '/queue/add') {
+    const body = await readJsonBody(req)
+    const names = Array.isArray(body.names) ? body.names.map(String).filter((n) => n !== '') : []
+    const name = String(body.name ?? '')
+    const action = String(body.action ?? '')
+    if (names.length === 0 && name === '') {
+      return send(res, 400, { ok: false, message: 'name or names is required' })
+    }
+    if (names.length > 0) enqueueItem({ kind: 'updates', names })
+    else enqueueItem({ kind: 'extras', name, action: action === '' ? 'file-upgrade' : action })
+    return send(res, 200, { ok: true, queue: readQueue() })
   }
   // 给脚本/未来的 agent 工具用的精简快照：每行只保留名字、版本、开关、phase、
   // 是否自动、是否核心。比 /state 干净，不带详情缓存、不带 bulk 进度。

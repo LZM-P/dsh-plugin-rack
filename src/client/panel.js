@@ -666,7 +666,13 @@
                 info.action === 'npm'
                   ? await request('/updates', { names: [row.name] }, { timeoutMs: WRITE_TIMEOUT_MS })
                   : await request('/extras', { name: row.name, action: info.action }, { timeoutMs: WRITE_TIMEOUT_MS });
-              if (next.ok === true) {
+              if (next.ok === true && next.queued === true) {
+                // 排队成功 ≠ 已更新：宿主会在会话空闲后自动装，这里如实说「已排队」。
+                setToast({ kind: 'ok', text: t('updateQueued') + ' · ' + row.name + ' · ' + t('queueHint') });
+              } else if (next.ok === true && next.unchanged === true) {
+                // 已经最新是成功的空操作，不该报「已更新」也不该报错。
+                setToast({ kind: 'ok', text: String(next.message ?? t('updateNothing')) });
+              } else if (next.ok === true) {
                 setToast({ kind: 'ok', text: t('updateDone') + ' · ' + row.name });
                 await load();
                 await checkUpdates(true);
@@ -694,25 +700,33 @@
 
         // 同一时间只能有一个 pnpm 在跑（同一个目录里并发装包会互相踩），所以
         // 「一次装一个」是硬约束。挡人的方式改成排队：点第二个不报错、不装作
-        // 没看见，记下来等前一个跑完自动发车。
+        // 没看见，把条目交给宿主的持久队列（POST /queue/add）。
+        //
+        // 队列的真源是宿主的 queue.json：pumpQueue 每 10s 检查空闲后自动装，
+        // 面板只负责显示与清空。以前队列只存在浏览器内存里，刷新页面就丢，
+        // 之前那个「空闲后逐个发车」的 effect 与宿主的 pump 是两条重复通路，
+        // 两边会抢同一个互斥区，这里删掉，统一交给宿主。
         const enqueueUpdate = React.useCallback(
-          (name) => {
+          async (name, action) => {
             const clean = typeof name === 'string' ? name : '';
             if (clean === '') return;
-            setQueued((prev) => (prev.indexOf(clean) >= 0 ? prev : [...prev, clean]));
-            setToast({ kind: 'ok', text: t('updateQueued') + ' · ' + clean });
+            const isNpm = action === 'npm';
+            try {
+              await request(
+                '/queue/add',
+                isNpm ? { names: [clean] } : { name: clean, action: action || 'file-upgrade' },
+              );
+              setQueued((prev) => (prev.indexOf(clean) >= 0 ? prev : [...prev, clean]));
+              setToast({ kind: 'ok', text: t('updateQueued') + ' · ' + clean });
+            } catch (error) {
+              setToast({
+                kind: 'err',
+                text: t('updateFailed') + ' · ' + clean + ' · ' + String(error && error.message),
+              });
+            }
           },
           [t],
         );
-
-        React.useEffect(() => {
-          if (queued.length === 0) return;
-          if (busy || job !== null && job.running === true) return;
-          if (updatesBusy !== '' || extrasBusy !== '') return;
-          const next = queued[0];
-          setQueued((prev) => prev.slice(1));
-          applyUpdates([next]);
-        }, [queued, busy, job, updatesBusy, extrasBusy, applyUpdates]);
 
         // 全选 / 全不选：一次请求改完整份名单，不再发 N 个单行请求。
         const setRosterAll = React.useCallback(
@@ -986,7 +1000,9 @@
               if (!alive) return;
               const current = answer.job === undefined ? null : answer.job;
               setJob(current);
-              setQueued(Array.isArray(answer.queue) ? answer.queue : []);
+              // 宿主队列是对象数组（{kind,names}/{kind,name}），行内按钮和横幅
+              // 都按包名比对，必须先归一化，否则永远匹配不上、还渲染 [object Object]。
+              setQueued(queueNames(answer.queue));
               if (current === null || current.finishedAt === null) return;
               if (seenJob.current === null) {
                 try {
@@ -1488,7 +1504,7 @@
                       disabled: updating || pending[row.entryId] === true || inQueue,
                       title: mustQueue ? label + '\n' + t('queueHint') : label,
                       onClick: () => {
-                        if (mustQueue) enqueueUpdate(row.name);
+                        if (mustQueue) enqueueUpdate(row.name, info.action);
                         else applyOne(row, info);
                       },
                     },
@@ -2224,27 +2240,35 @@
                     null,
                     updateLog.waiting === true
                       ? '…'
-                      : updateLog.ok === true
-                        ? t('updateDone') + ' (' + (updateLog.updated ? updateLog.updated.length : 0) + ')'
-                        : updateLog.rolledBack === true
-                          ? t('updateRolledBack')
-                          : t('updateFailed'),
+                      : updateLog.ok === true && updateLog.queued === true
+                        ? t('updateQueued')
+                        : updateLog.ok === true
+                          ? t('updateDone') + ' (' + (updateLog.updated ? updateLog.updated.length : 0) + ')'
+                          : updateLog.rolledBack === true
+                            ? t('updateRolledBack')
+                            : t('updateFailed'),
                   ),
                   h(
                     'span',
                     null,
                     ' · ' +
-                      (updateLog.ok === true
-                        ? updateLog.partialSwap === true
-                          ? // 一部分渠道换进去了、一部分没有：既不能说"已热替换"，
-                            // 也不能说全都要重启。
-                            t('updatePartialSwap')
-                          : updateLog.hotSwap && updateLog.hotSwap.ok === true
-                            ? t('updateSwapped')
-                            : t('updateRestart')
-                        : updateLog.waiting === true
-                          ? t('updateWait')
-                          : String(updateLog.message || '')),
+                      (updateLog.ok === true && updateLog.queued === true
+                        ? t('queueHint')
+                        : updateLog.ok === true
+                          ? // 宿主给了说明（already current / 无需升级 / 超范围提示）就照实显示，
+                            // 别一律换成「重启一次」——那会把「什么都没装」说成「装好了等重启」。
+                            typeof updateLog.message === 'string' && updateLog.message !== ''
+                            ? updateLog.message
+                            : updateLog.partialSwap === true
+                              ? // 一部分渠道换进去了、一部分没有：既不能说"已热替换"，
+                                // 也不能说全都要重启。
+                                t('updatePartialSwap')
+                              : updateLog.hotSwap && updateLog.hotSwap.ok === true
+                                ? t('updateSwapped')
+                                : t('updateRestart')
+                          : updateLog.waiting === true
+                            ? t('updateWait')
+                            : String(updateLog.message || '')),
                   ),
                 ),
                 // 只算一次，两个列表共用一份结果：纯函数重复调用没有副作用，
@@ -2786,7 +2810,20 @@
                     h('span', null, t('queuedNote', { n: String(queued.length) }) + ' · ' + queued.join(', ')),
                     h(
                       'button',
-                      { type: 'button', className: 'pd-jobbar-cancel', onClick: () => setQueued([]) },
+                      {
+                        type: 'button',
+                        className: 'pd-jobbar-cancel',
+                        onClick: async () => {
+                          // 队列持久化在宿主 queue.json：只清内存那份的话，5 秒后
+                          // /job 轮询又把它原样带回来，「清空队列」看着像失灵。
+                          try {
+                            await request('/queue/clear', {});
+                          } catch (error) {
+                            void error;
+                          }
+                          setQueued([]);
+                        },
+                      },
                       t('queueClear'),
                     ),
                   )

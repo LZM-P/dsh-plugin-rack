@@ -144,8 +144,19 @@
       const log = list
         .map((one) => (one !== null && typeof one === 'object' ? one.log : undefined))
         .filter((one) => typeof one === 'string');
+      // 「排队」不是「已更新」：任何一个渠道说它在等会话空闲，整批就不能报
+      // 「已更新 (N)」——那 N 里根本没装上它。unchanged（已经最新）同理，
+      // 是成功的空操作，不该混进 updated 计数。
+      const queuedCount = list.filter(
+        (one) => one !== null && typeof one === 'object' && one.ok === true && one.queued === true,
+      ).length;
+      const unchangedCount = list.filter(
+        (one) => one !== null && typeof one === 'object' && one.ok === true && one.unchanged === true,
+      ).length;
       return {
         ok: failed.length === 0,
+        ...(queuedCount > 0 ? { queued: true, queuedCount } : {}),
+        ...(unchangedCount > 0 ? { unchangedCount } : {}),
         updated,
         // 多通道也走 collectFailures：它会把每个渠道的 failed.output 展开出来，
         // 而不只看顶层 message。之前这里手写了一遍，正好把服务端回滚时的
@@ -368,6 +379,31 @@ export function updatableTotal(updates, extras, isWatched) {
  * @param {string|null|undefined} phase
  * @returns {string|null}
  */
+/**
+ * 宿主 /job 返回的队列条目（{kind:'updates',names:[…]} / {kind:'extras',name}）
+ * 归一化成包名数组。面板的行内按钮和横幅都按名字比对；直接把对象数组塞进去，
+ * indexOf(row.name) 永远 -1，queued.join(', ') 还会渲染成 [object Object]。
+ *
+ * @param {unknown} queue
+ * @returns {string[]}
+ */
+export function queueNames(queue) {
+  if (!Array.isArray(queue)) return [];
+  const names = [];
+  for (const item of queue) {
+    if (typeof item === 'string') {
+      if (item !== '' && names.indexOf(item) < 0) names.push(item);
+      continue;
+    }
+    if (item === null || typeof item !== 'object') continue;
+    const many = Array.isArray(item.names) ? item.names : typeof item.name === 'string' ? [item.name] : [];
+    for (const name of many) {
+      if (typeof name === 'string' && name !== '' && names.indexOf(name) < 0) names.push(name);
+    }
+  }
+  return names;
+}
+
 export function jobPhaseKey(phase) {
   if (phase === 'start') return 'jobPhaseWait';
   if (phase === 'download') return 'jobPhaseDownload';

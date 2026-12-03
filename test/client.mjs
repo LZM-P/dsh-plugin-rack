@@ -246,7 +246,8 @@ check(CSS.includes('.pd-tag-warn'), 'the switched-off tag reuses the warn tag st
   check(panel.includes('row.self !== true && isPlugin(row)'), 'the update page lists installed plugins, not core packages')
   check(panel.includes('const enqueueUpdate = React.useCallback'), 'a second update is queued instead of refused')
   check(panel.includes('prev.indexOf(clean) >= 0 ? prev : [...prev, clean]'), 'the queue never holds the same package twice')
-  check(panel.includes('applyUpdates([next]);'), 'the queue drains through the same update path')
+  check(panel.includes('/queue/add'), 'the queue entries are handed to the host, not kept in memory')
+  check(panel.includes("action: action || 'file-upgrade'"), 'the queued extras keep their install action')
   check(panel.includes("t('queueHint')"), 'the pill explains that it will queue')
   check(panel.includes('const jobRunning = job !== null'), 'the update job flag is separate from the bulk flag')
 }
