@@ -217,6 +217,54 @@ while (Date.now() < pumpDeadline) {
 if (!pumped) fail('the idle watcher never picked the queued update up')
 else console.log('ok   a queued update is applied by the idle watcher')
 
+// 8. Re-queuing the same entry must not reset its clock.
+//    applyUpdates re-enqueues every time the idle wait times out, so a stuck
+//    entry used to look freshly queued on every tick, forever.
+{
+  const first = new Date(Date.now() - 120000).toISOString()
+  writeFileSync(queueFile, JSON.stringify([{ kind: 'updates', names: ['rack-queue-clock'], queuedAt: first }], null, 2))
+  await new Promise((done) => setTimeout(done, 1500))
+  let stuckFresh = false
+  try {
+    const list = JSON.parse(readFileSync(queueFile, 'utf8'))
+    const one = Array.isArray(list) ? list.find((it) => it.names && it.names.includes('rack-queue-clock')) : null
+    if (one && one.queuedAt !== first) stuckFresh = true
+  } catch {
+    // A queue file that is mid-rewrite is not a failure of this check.
+  }
+  if (stuckFresh) fail('re-queueing the same entry must keep its original queuedAt')
+  else console.log('ok   re-queueing keeps the original queuedAt')
+}
+
+// 9. Whatever the idle watcher decides, it must not leave the entry untouched
+//    forever: either it runs it or it records why it could not.
+{
+  writeFileSync(queueFile, JSON.stringify([{ kind: 'updates', names: ['rack-blocked-probe'], queuedAt: new Date().toISOString() }], null, 2))
+  let recorded = false
+  const deadline = Date.now() + 20000
+  while (Date.now() < deadline) {
+    let one = null
+    try {
+      const list = JSON.parse(readFileSync(queueFile, 'utf8'))
+      one = Array.isArray(list) ? list.find((it) => it.names && it.names.includes('rack-blocked-probe')) : null
+    } catch {
+      one = null
+    }
+    if (one === null || one === undefined) {
+      // It ran: the entry is gone, which is the good outcome.
+      recorded = true
+      break
+    }
+    if (typeof one.attempts === 'number' && one.attempts > 0) {
+      recorded = true
+      break
+    }
+    await new Promise((done) => setTimeout(done, 500))
+  }
+  if (!recorded) fail('a queued entry must either run or record why it is waiting')
+  else console.log('ok   a queued entry runs or records why it waits')
+}
+
 server.close()
 if (process.exitCode === 1) console.error('\nJOB_BACKGROUND_FAILED')
 else console.log('\nJOB_BACKGROUND_OK')

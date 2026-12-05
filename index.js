@@ -383,14 +383,47 @@ function queueKey(item) {
 }
 
 function enqueueItem(item) {
-  const list = readQueue().filter(one => queueKey(one) !== queueKey(item))
-  list.push({ ...item, queuedAt: new Date().toISOString() })
+  const current = readQueue()
+  const existing = current.find(one => queueKey(one) === queueKey(item))
+  // Keep the original queuedAt when the same entry is queued again: applyUpdates
+  // re-enqueues on every idle-wait timeout, so resetting the clock made a stuck
+  // entry look like it had just been queued, forever.
+  const queuedAt =
+    existing !== undefined && typeof existing.queuedAt === 'string'
+      ? existing.queuedAt
+      : new Date().toISOString()
+  const list = current.filter(one => queueKey(one) !== queueKey(item))
+  list.push({ ...item, queuedAt })
   writeQueue(list)
   return list
 }
 
 function dequeueItem(item) {
   writeQueue(readQueue().filter(one => queueKey(one) !== queueKey(item)))
+}
+
+/**
+ * Record why a queued entry could not start, and how many times it has tried.
+ *
+ * The idle watcher only takes an entry when every Agent can be claimed for the
+ * length of one pnpm run. A session that never goes idle therefore blocks the
+ * queue indefinitely, and without this the panel has nothing to show but
+ * "已排队" — indistinguishable from a queue that is about to run.
+ */
+function markQueueBlocked(item, reason) {
+  const key = queueKey(item)
+  let touched = false
+  const next = readQueue().map(one => {
+    if (queueKey(one) !== key) return one
+    touched = true
+    return {
+      ...one,
+      attempts: (typeof one.attempts === 'number' ? one.attempts : 0) + 1,
+      blockedAt: new Date().toISOString(),
+      blockedBy: reason === '' ? null : reason,
+    }
+  })
+  if (touched) writeQueue(next)
 }
 
 /** The run this host process is executing right now, if any. */
@@ -2721,7 +2754,8 @@ export async function installWithFallback(options) {
   if (!stopped) for (const item of remaining) failed.push({ name: item.name, output: tailOf(output, 1200) })
   return { installed, failed, output, cancelled: stopped }
 }
-async function applyUpdates(ctx, names, pinned = null, job = null) {
+async function applyUpdates(ctx, names, pinned = null, job = null, options = null) {
+  const preclaimed = options !== null && typeof options === 'object' && options.preclaimed === true
   const facts = profileFacts(ctx)
   if (facts === null) return { ok: false, message: 'profile package.json is unavailable' }
   const script = pnpmScript()
@@ -2826,8 +2860,14 @@ async function applyUpdates(ctx, names, pinned = null, job = null) {
   }
 
   // Wait for idle instead of making the user retry by hand.
+  //
+  // `preclaimed` comes from the queue pump, which has just taken and released
+  // the maintenance gate itself. It still takes the gate here (the pnpm run
+  // needs to hold it), but it must not wait another IDLE_WAIT_MS hoping for a
+  // moment that it has already established will not come: the pump would try
+  // again in ten seconds anyway, and the wait only delayed the queue.
   let release = null
-  const deadline = Date.now() + IDLE_WAIT_MS
+  const deadline = preclaimed === true ? Date.now() : Date.now() + IDLE_WAIT_MS
   for (;;) {
     // 取消检查必须在 holdAgents 之前：用户点取消后这里直接退出，
     // 不能再去抢一次维护门。
@@ -4501,9 +4541,15 @@ async function pumpQueue(ctx) {
     let release = null
     try {
       release = await holdAgents(ctx)
-    } catch {
+    } catch (error) {
+      // Not a failure: the entry stays queued. But staying silent made a stuck
+      // queue look identical to one that is about to run, so remember which
+      // gate said no and how many times we have asked.
+      markQueueBlocked(item, error instanceof Error ? error.message : String(error ?? 'busy'))
       return
     }
+    // Release immediately: applyUpdates takes the same gate again for the pnpm
+    // run. Holding it here would make that second take fail against ourselves.
     release()
     const busy = result => result !== null && typeof result === 'object' && result.queued === true
     const failed = result => result === null || typeof result !== 'object' || result.ok !== true
@@ -4514,6 +4560,8 @@ async function pumpQueue(ctx) {
         Array.isArray(item.names) ? item.names : [],
         Array.isArray(item.targets) ? item.targets : null,
         job,
+        // We just proved the gate opens; do not spend another IDLE_WAIT_MS.
+        { preclaimed: true },
       )
       endJob(job, result)
       if (busy(result)) return

@@ -20,6 +20,8 @@ import {
   updatePageState,
   updatableTotal,
   jobPhaseKey,
+  formatWait,
+  queueWaitNote,
 } from '../src/client/view.js'
 import { CSS } from '../src/client/style.js'
 
@@ -291,6 +293,27 @@ check(CSS.includes('.pd-tag-warn'), 'the switched-off tag reuses the warn tag st
     check(typeof DICT.zh[key] === 'string' && DICT.zh[key] !== '', 'zh dictionary has ' + key)
   }
 }
+// ── the queue banner explains why it is waiting ──────────────────────────────
+{
+  eq(formatWait(5000), '5s', 'a short wait reads in seconds')
+  eq(formatWait(120000), '2m', 'a two-minute wait reads in minutes')
+  eq(formatWait(3600000), '1h', 'a whole hour drops the minute part')
+  eq(formatWait(5400000), '1h 30m', 'an hour and a half keeps both parts')
+  eq(formatWait(-1), '', 'a negative duration says nothing')
+  eq(queueWaitNote([], formatWait), '', 'an empty queue explains nothing')
+  eq(queueWaitNote([{ kind: 'updates', names: ['a'], queuedAt: new Date().toISOString() }], formatWait), '', 'a queue that has never been refused stays quiet')
+  const blocked = [{
+    kind: 'updates',
+    names: ['a'],
+    queuedAt: new Date(Date.now() - 120000).toISOString(),
+    blockedAt: new Date().toISOString(),
+    attempts: 3,
+  }]
+  const note = queueWaitNote(blocked, formatWait)
+  check(note.indexOf('2m') >= 0, 'a refused entry reports how long it has waited')
+  check(note.indexOf('3') >= 0, 'a refused entry reports how many times it tried')
+}
+
 // ── the generated file is in sync with its parts ─────────────────────────────
 const build = spawnSync(process.execPath, ['scripts/build-client.mjs', '--check'], { encoding: 'utf8' })
 eq(build.status, 0, 'client.js matches src/client/*.js (run node scripts/build-client.mjs)')

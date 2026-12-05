@@ -850,6 +850,50 @@ function updatableTotal(updates, extras, isWatched) {
  * @param {unknown} queue
  * @returns {string[]}
  */
+/**
+ * A duration in words, for the queue banner.
+ *
+ * @param {number} ms
+ * @returns {string}
+ */
+function formatWait(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '';
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 60) return seconds + 's';
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return minutes + 'm';
+  const hours = Math.floor(minutes / 60);
+  return hours + 'h' + (minutes % 60 === 0 ? '' : ' ' + (minutes % 60) + 'm');
+}
+
+/**
+ * Why a queued entry has not run yet, in one short line.
+ *
+ * The idle watcher only takes an entry when every Agent can be claimed. A
+ * session that never goes idle blocks the queue indefinitely, and the banner
+ * used to say only "已排队" — the same words whether the run was about to
+ * start or had been stuck for an hour.
+ *
+ * @param {unknown} queue  the host's queue array from /job
+ * @param {(ms: number) => string} formatWait  turns a duration into words
+ * @returns {string} '' when there is nothing to explain
+ */
+function queueWaitNote(queue, formatWait) {
+  if (!Array.isArray(queue) || queue.length === 0) return '';
+  const blocked = queue.filter(
+    (item) => item !== null && typeof item === 'object' && typeof item.blockedAt === 'string',
+  );
+  if (blocked.length === 0) return '';
+  const first = blocked[0];
+  const since = Date.parse(first.queuedAt);
+  const waited = Number.isFinite(since) ? Math.max(0, Date.now() - since) : null;
+  const attempts = typeof first.attempts === 'number' ? first.attempts : null;
+  const parts = [];
+  if (waited !== null && typeof formatWait === 'function') parts.push(formatWait(waited));
+  if (attempts !== null) parts.push('×' + String(attempts));
+  return parts.join(' · ');
+}
+
 function queueNames(queue) {
   if (!Array.isArray(queue)) return [];
   const names = [];
@@ -1388,6 +1432,10 @@ function jobPhaseKey(phase) {
         const [job, setJob] = React.useState(null);
         // 已经下好、只等会话空闲就会自己装上的那些更新。
         const [queued, setQueued] = React.useState([]);
+        // 队列的原始条目。名字列表只够按钮比对，「为什么还没装」写在条目里
+        // （blockedAt / attempts），横幅需要它才不会一直只说「已排队」。
+        const [queuedRaw, setQueuedRaw] = React.useState([]);
+        const queuedWait = queueWaitNote(queuedRaw, formatWait);
         // 技能页签：列表与开关都来自 skills-manager 的 /state 快照；
         // 数据来自本站自己的 /skills 路由；出错只可能是宿主没回答。
         const [skillsData, setSkillsData] = React.useState(null);
@@ -2179,6 +2227,7 @@ function jobPhaseKey(phase) {
               // 宿主队列是对象数组（{kind,names}/{kind,name}），行内按钮和横幅
               // 都按包名比对，必须先归一化，否则永远匹配不上、还渲染 [object Object]。
               setQueued(queueNames(answer.queue));
+              setQueuedRaw(Array.isArray(answer.queue) ? answer.queue : []);
               if (current === null || current.finishedAt === null) return;
               if (seenJob.current === null) {
                 try {
@@ -3977,6 +4026,7 @@ function jobPhaseKey(phase) {
                         'span',
                         { className: 'pd-jobbar-queue' },
                         t('queuedNote', { n: String(queued.length) }) + ' · ' + queued.join(', '),
+                        queuedWait === '' ? null : ' · ' + queuedWait,
                       ),
                 )
               : view === 'plugins' && queued.length > 0

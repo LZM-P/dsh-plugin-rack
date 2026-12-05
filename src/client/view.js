@@ -387,6 +387,50 @@ export function updatableTotal(updates, extras, isWatched) {
  * @param {unknown} queue
  * @returns {string[]}
  */
+/**
+ * A duration in words, for the queue banner.
+ *
+ * @param {number} ms
+ * @returns {string}
+ */
+export function formatWait(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '';
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 60) return seconds + 's';
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return minutes + 'm';
+  const hours = Math.floor(minutes / 60);
+  return hours + 'h' + (minutes % 60 === 0 ? '' : ' ' + (minutes % 60) + 'm');
+}
+
+/**
+ * Why a queued entry has not run yet, in one short line.
+ *
+ * The idle watcher only takes an entry when every Agent can be claimed. A
+ * session that never goes idle blocks the queue indefinitely, and the banner
+ * used to say only "已排队" — the same words whether the run was about to
+ * start or had been stuck for an hour.
+ *
+ * @param {unknown} queue  the host's queue array from /job
+ * @param {(ms: number) => string} formatWait  turns a duration into words
+ * @returns {string} '' when there is nothing to explain
+ */
+export function queueWaitNote(queue, formatWait) {
+  if (!Array.isArray(queue) || queue.length === 0) return '';
+  const blocked = queue.filter(
+    (item) => item !== null && typeof item === 'object' && typeof item.blockedAt === 'string',
+  );
+  if (blocked.length === 0) return '';
+  const first = blocked[0];
+  const since = Date.parse(first.queuedAt);
+  const waited = Number.isFinite(since) ? Math.max(0, Date.now() - since) : null;
+  const attempts = typeof first.attempts === 'number' ? first.attempts : null;
+  const parts = [];
+  if (waited !== null && typeof formatWait === 'function') parts.push(formatWait(waited));
+  if (attempts !== null) parts.push('×' + String(attempts));
+  return parts.join(' · ');
+}
+
 export function queueNames(queue) {
   if (!Array.isArray(queue)) return [];
   const names = [];

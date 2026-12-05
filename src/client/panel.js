@@ -212,6 +212,10 @@
         const [job, setJob] = React.useState(null);
         // 已经下好、只等会话空闲就会自己装上的那些更新。
         const [queued, setQueued] = React.useState([]);
+        // 队列的原始条目。名字列表只够按钮比对，「为什么还没装」写在条目里
+        // （blockedAt / attempts），横幅需要它才不会一直只说「已排队」。
+        const [queuedRaw, setQueuedRaw] = React.useState([]);
+        const queuedWait = queueWaitNote(queuedRaw, formatWait);
         // 技能页签：列表与开关都来自 skills-manager 的 /state 快照；
         // 数据来自本站自己的 /skills 路由；出错只可能是宿主没回答。
         const [skillsData, setSkillsData] = React.useState(null);
@@ -1003,6 +1007,7 @@
               // 宿主队列是对象数组（{kind,names}/{kind,name}），行内按钮和横幅
               // 都按包名比对，必须先归一化，否则永远匹配不上、还渲染 [object Object]。
               setQueued(queueNames(answer.queue));
+              setQueuedRaw(Array.isArray(answer.queue) ? answer.queue : []);
               if (current === null || current.finishedAt === null) return;
               if (seenJob.current === null) {
                 try {
@@ -2801,6 +2806,7 @@
                         'span',
                         { className: 'pd-jobbar-queue' },
                         t('queuedNote', { n: String(queued.length) }) + ' · ' + queued.join(', '),
+                        queuedWait === '' ? null : ' · ' + queuedWait,
                       ),
                 )
               : view === 'plugins' && queued.length > 0
