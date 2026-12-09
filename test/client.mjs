@@ -374,6 +374,17 @@ check(CSS.includes('.pd-tag-warn'), 'the switched-off tag reuses the warn tag st
   check(DICT.en.starHint.length > 0 && DICT.zh.starHint.length > 0, 'both tooltips explain the click')
 }
 
+// ── the reload button does not pretend to check for updates ──────────────────
+{
+  // "刷新" reads as "check for updates"; this control only re-reads state.
+  eq(DICT.zh.refresh, '重新读取', 'the Chinese label says re-read, not refresh')
+  eq(DICT.en.refresh, 'Reload', 'the English label says reload, not refresh')
+  check(DICT.zh.refreshHint.indexOf('不会检查新版本') >= 0, 'the Chinese tooltip rules out an update check')
+  check(DICT.en.refreshHint.indexOf('does not check') >= 0, 'the English tooltip rules out an update check')
+  const panel = readFileSync(join('src', 'client', 'panel.js'), 'utf8')
+  check(panel.includes("title: t('refreshHint')"), 'the toolbar button carries that tooltip')
+}
+
 // ── the generated file is in sync with its parts ─────────────────────────────
 const build = spawnSync(process.execPath, ['scripts/build-client.mjs', '--check'], { encoding: 'utf8' })
 eq(build.status, 0, 'client.js matches src/client/*.js (run node scripts/build-client.mjs)')

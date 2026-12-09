@@ -12,7 +12,10 @@ window.__ModuleLoader__.load({
       en: {
         title: 'Plugin rack',
         subtitle: 'Per-plugin power switch and an auto/manual flag that decides who follows the one-click actions.',
-        refresh: 'Refresh',
+        // "Refresh" reads as "check for updates" to most people, and this
+        // button does not do that: it re-reads the state the host already has.
+        refresh: 'Reload',
+        refreshHint: 'Re-read the current state. This does not check for new versions.',
         star: 'Star on GitHub',
         starHint: 'Open the repository and leave a star',
         enableAll: 'Turn all on',
@@ -232,7 +235,8 @@ window.__ModuleLoader__.load({
       zh: {
         title: '插件管理',
         subtitle: '每个插件一个开关，外加「自动 / 手动」标记：只有标为自动的插件才受一键开启 / 关闭影响。',
-        refresh: '刷新',
+        refresh: '重新读取',
+        refreshHint: '重新读取当前状态，不会检查新版本。',
         star: '去 GitHub 点个赞',
         starHint: '打开仓库，给个 Star',
         enableAll: '一键全部开启',
@@ -2388,7 +2392,11 @@ function jobPhaseKey(phase) {
             h(
               'div',
               { className: 'pd-bar' },
-              h('button', { type: 'button', className: 'pd-btn', onClick: load }, t('refresh')),
+              h(
+                'button',
+                { type: 'button', className: 'pd-btn', onClick: load, title: t('refreshHint') },
+                t('refresh'),
+              ),
             ),
           );
         }
@@ -4061,6 +4069,7 @@ function jobPhaseKey(phase) {
                   className: 'pd-btn',
                   disabled: view === 'skills' ? skillsLoading : busy,
                   onClick: view === 'skills' ? () => void loadSkills() : load,
+                  title: t('refreshHint'),
                 },
                 t('refresh'),
               ),

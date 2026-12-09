@@ -1110,7 +1110,11 @@
             h(
               'div',
               { className: 'pd-bar' },
-              h('button', { type: 'button', className: 'pd-btn', onClick: load }, t('refresh')),
+              h(
+                'button',
+                { type: 'button', className: 'pd-btn', onClick: load, title: t('refreshHint') },
+                t('refresh'),
+              ),
             ),
           );
         }
@@ -2783,6 +2787,7 @@
                   className: 'pd-btn',
                   disabled: view === 'skills' ? skillsLoading : busy,
                   onClick: view === 'skills' ? () => void loadSkills() : load,
+                  title: t('refreshHint'),
                 },
                 t('refresh'),
               ),
