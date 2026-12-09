@@ -185,6 +185,13 @@ window.__ModuleLoader__.load({
         queueClear: 'Clear queue',
         updateQueued: 'Queued',
         queueHint: 'It installs right after the current job finishes',
+        // The headings the host returns a root by. Unknown keys fall back to
+        // whatever the host labelled them, so a new scope is never mislabelled.
+        'skillRoot:user': 'Your skills',
+        'skillRoot:agents': 'Shared skills',
+        'skillRoot:plugins': 'Bundled with plugins',
+        'skillRoot:project': 'This project',
+        'skillRoot:project-agents': 'This project (shared)',
         queueForce: 'Install now',
         queueForceHint: 'Install without waiting for the running session. Files are replaced while that turn is still using them.',
         jobRollingBack: 'Rolling back — this cannot be cancelled',
@@ -395,6 +402,11 @@ window.__ModuleLoader__.load({
         queueClear: '清空队列',
         updateQueued: '已排队',
         queueHint: '当前任务结束后自动装它',
+        'skillRoot:user': '我的技能',
+        'skillRoot:agents': '共享技能',
+        'skillRoot:plugins': '插件自带',
+        'skillRoot:project': '当前项目',
+        'skillRoot:project-agents': '当前项目（共享）',
         queueForce: '立即安装',
         queueForceHint: '不等正在跑的会话结束就装。那一轮会话可能读到半新半旧的模块。',
         jobRollingBack: '正在回滚，这一步不能取消',
@@ -854,6 +866,31 @@ function updatableTotal(updates, extras, isWatched) {
  * @param {unknown} queue
  * @returns {string[]}
  */
+/**
+ * The heading for one skill scan root.
+ *
+ * The host reports that root by a stable key (`user`, `agents`, `plugins`, ...)
+ * and the panel used to print it verbatim, so a Chinese UI showed `user` and
+ * `shared` and `plugins`. The key is still the identity; only the words change.
+ * An unknown key falls back to whatever label the host sent, then to the key,
+ * so a future scope is never silently renamed into something wrong.
+ *
+ * @param {{ key?: string, label?: string }} root
+ * @param {(key: string) => string} t
+ * @returns {string}
+ */
+function skillRootTitle(root, t) {
+  const key = root !== null && typeof root === 'object' ? String(root.key ?? '') : '';
+  if (key !== '') {
+    const translated = t('skillRoot:' + key);
+    // A missing dictionary entry comes back as the key itself; treat that as
+    // "no translation" rather than printing "skillRoot:user" to a user.
+    if (typeof translated === 'string' && translated !== '' && translated !== 'skillRoot:' + key) return translated;
+  }
+  if (root !== null && typeof root === 'object' && typeof root.label === 'string' && root.label !== '') return root.label;
+  return key;
+}
+
 /**
  * A duration in words, for the queue banner.
  *
@@ -3547,9 +3584,12 @@ function jobPhaseKey(phase) {
         // 优先级定过 winner / shadowedBy，并叠加了本插件自己的开关状态。
         const skillRoots =
           skillsData === null || !Array.isArray(skillsData.roots) ? [] : skillsData.roots;
+        // Names a scan root by its key. Delegates to skillRootTitle so the
+        // headings and the "shadowed by" hints agree in both languages; an
+        // unknown key still falls back to the label the host sent.
         const skillRootLabel = (key) => {
           const found = skillRoots.find((root) => root.key === key);
-          return found ? found.label || found.key : key;
+          return skillRootTitle(found !== undefined ? found : { key }, t);
         };
         const skillNeedle = skillsQuery.trim().toLowerCase();
         const skillMatches = (skill) => {
@@ -3734,7 +3774,7 @@ function jobPhaseKey(phase) {
                     'div',
                     { className: 'pd-fact' },
                     h('span', { className: 'pd-fact-k' }, t('skillRoot')),
-                    h('span', { className: 'pd-fact-v' }, root.label || root.key),
+                    h('span', { className: 'pd-fact-v' }, skillRootTitle(root, t)),
                   ),
                   h(
                     'div',
@@ -3815,7 +3855,7 @@ function jobPhaseKey(phase) {
                     className: 'pd-chevron',
                     'data-collapsed': isCollapsed ? 'true' : 'false',
                     'aria-expanded': !isCollapsed,
-                    'aria-label': group.root.label || group.root.key,
+                    'aria-label': skillRootTitle(group.root, t),
                     onClick: () =>
                       setCollapsed((prev) => ({ ...prev, [collapseKey]: !isCollapsed })),
                   },
@@ -3832,7 +3872,7 @@ function jobPhaseKey(phase) {
                     }),
                   ),
                 ),
-                h('div', { className: 'pd-group-title' }, group.root.label || group.root.key),
+                h('div', { className: 'pd-group-title' }, skillRootTitle(group.root, t)),
                 h('div', { className: 'pd-group-count' }, String(group.skills.length)),
               ),
               h(

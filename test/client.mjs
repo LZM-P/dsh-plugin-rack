@@ -22,6 +22,7 @@ import {
   jobPhaseKey,
   formatWait,
   queueWaitNote,
+  skillRootTitle,
 } from '../src/client/view.js'
 import { CSS } from '../src/client/style.js'
 
@@ -331,6 +332,19 @@ check(CSS.includes('.pd-tag-warn'), 'the switched-off tag reuses the warn tag st
   eq(DICT.zh.queueForce, '立即安装', 'the Chinese label names the action')
   check(DICT.en.queueForceHint.indexOf('waiting') >= 0, 'the English hint says what is being skipped')
   check(DICT.zh.queueForceHint.indexOf('不等') >= 0, 'the Chinese hint says what is being skipped')
+}
+
+// ── skill roots are named in the reader's language ───────────────────────────
+{
+  const zh = translator('zh')
+  const en = translator('en')
+  eq(skillRootTitle({ key: 'user', label: 'user' }, zh), '我的技能', 'the user root is named in Chinese')
+  eq(skillRootTitle({ key: 'agents', label: 'agents' }, zh), '共享技能', 'the shared root is named in Chinese')
+  eq(skillRootTitle({ key: 'plugins', label: 'plugins' }, zh), '插件自带', 'the bundled root is named in Chinese')
+  eq(skillRootTitle({ key: 'user', label: 'user' }, en), 'Your skills', 'the same root is named in English')
+  eq(skillRootTitle({ key: 'future-scope', label: 'future-scope' }, zh), 'future-scope', 'an unknown root keeps its own label')
+  eq(skillRootTitle({ key: 'future-scope', label: 'Custom' }, zh), 'Custom', 'an unknown key still shows the host label')
+  eq(skillRootTitle(null, zh), '', 'a missing root names nothing instead of crashing')
 }
 
 // ── the generated file is in sync with its parts ─────────────────────────────

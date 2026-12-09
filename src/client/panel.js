@@ -2317,9 +2317,12 @@
         // 优先级定过 winner / shadowedBy，并叠加了本插件自己的开关状态。
         const skillRoots =
           skillsData === null || !Array.isArray(skillsData.roots) ? [] : skillsData.roots;
+        // Names a scan root by its key. Delegates to skillRootTitle so the
+        // headings and the "shadowed by" hints agree in both languages; an
+        // unknown key still falls back to the label the host sent.
         const skillRootLabel = (key) => {
           const found = skillRoots.find((root) => root.key === key);
-          return found ? found.label || found.key : key;
+          return skillRootTitle(found !== undefined ? found : { key }, t);
         };
         const skillNeedle = skillsQuery.trim().toLowerCase();
         const skillMatches = (skill) => {
@@ -2504,7 +2507,7 @@
                     'div',
                     { className: 'pd-fact' },
                     h('span', { className: 'pd-fact-k' }, t('skillRoot')),
-                    h('span', { className: 'pd-fact-v' }, root.label || root.key),
+                    h('span', { className: 'pd-fact-v' }, skillRootTitle(root, t)),
                   ),
                   h(
                     'div',
@@ -2585,7 +2588,7 @@
                     className: 'pd-chevron',
                     'data-collapsed': isCollapsed ? 'true' : 'false',
                     'aria-expanded': !isCollapsed,
-                    'aria-label': group.root.label || group.root.key,
+                    'aria-label': skillRootTitle(group.root, t),
                     onClick: () =>
                       setCollapsed((prev) => ({ ...prev, [collapseKey]: !isCollapsed })),
                   },
@@ -2602,7 +2605,7 @@
                     }),
                   ),
                 ),
-                h('div', { className: 'pd-group-title' }, group.root.label || group.root.key),
+                h('div', { className: 'pd-group-title' }, skillRootTitle(group.root, t)),
                 h('div', { className: 'pd-group-count' }, String(group.skills.length)),
               ),
               h(

@@ -388,6 +388,31 @@ export function updatableTotal(updates, extras, isWatched) {
  * @returns {string[]}
  */
 /**
+ * The heading for one skill scan root.
+ *
+ * The host reports that root by a stable key (`user`, `agents`, `plugins`, ...)
+ * and the panel used to print it verbatim, so a Chinese UI showed `user` and
+ * `shared` and `plugins`. The key is still the identity; only the words change.
+ * An unknown key falls back to whatever label the host sent, then to the key,
+ * so a future scope is never silently renamed into something wrong.
+ *
+ * @param {{ key?: string, label?: string }} root
+ * @param {(key: string) => string} t
+ * @returns {string}
+ */
+export function skillRootTitle(root, t) {
+  const key = root !== null && typeof root === 'object' ? String(root.key ?? '') : '';
+  if (key !== '') {
+    const translated = t('skillRoot:' + key);
+    // A missing dictionary entry comes back as the key itself; treat that as
+    // "no translation" rather than printing "skillRoot:user" to a user.
+    if (typeof translated === 'string' && translated !== '' && translated !== 'skillRoot:' + key) return translated;
+  }
+  if (root !== null && typeof root === 'object' && typeof root.label === 'string' && root.label !== '') return root.label;
+  return key;
+}
+
+/**
  * A duration in words, for the queue banner.
  *
  * @param {number} ms
