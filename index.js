@@ -2868,6 +2868,12 @@ async function applyUpdates(ctx, names, pinned = null, job = null, options = nul
   // again in ten seconds anyway, and the wait only delayed the queue.
   let release = null
   const deadline = preclaimed === true ? Date.now() : Date.now() + IDLE_WAIT_MS
+  // `force` is the user saying "install now anyway". The gate still gets taken
+  // (it is what stops a live Agent loading half-written files), so this does not
+  // turn the safety off: it gives up waiting and proceeds unguarded, and the
+  // result says so. Without it a session that never goes idle made the panel
+  // unusable from inside that very session.
+  const force = options !== null && typeof options === 'object' && options.force === true
   for (;;) {
     // 取消检查必须在 holdAgents 之前：用户点取消后这里直接退出，
     // 不能再去抢一次维护门。
@@ -2878,7 +2884,17 @@ async function applyUpdates(ctx, names, pinned = null, job = null, options = nul
     try {
       release = await holdAgents(ctx)
       break
-    } catch {
+    } catch (gateError) {
+      if (force) {
+        // Proceed without the gate, carrying the reason it could not be taken.
+        const ungated = () => {}
+        ungated.gated = false
+        ungated.agents = 0
+        ungated.forced = true
+        ungated.reason = gateError instanceof Error ? gateError.message : String(gateError ?? '')
+        release = ungated
+        break
+      }
       if (Date.now() >= deadline) {
         abandonBeforePnpm()
         // Nothing was touched; remember the intent so the idle watcher retries
@@ -2900,6 +2916,11 @@ async function applyUpdates(ctx, names, pinned = null, job = null, options = nul
   // 宿主没有 agents 服务时维护门是空的：更新照样能跑，但**没有**「等所有会话空闲」
   // 这层保护。这件事必须让用户知道，不能和「等过了、都空闲」长得一模一样。
   const unguarded = release !== null && release.gated === false
+  // A forced run is unguarded too, but for a different reason: the user asked
+  // for it while a session was busy. The report must not confuse the two —
+  // "this host has no gate" and "you told me to skip the wait" are different
+  // facts, and only the second one is the user's own decision.
+  const forced = release !== null && release.forced === true
 
   // 抢到维护门之后、真正 spawn pnpm 之前，最后再看一次取消。
   if (jobCancelled(job) || (activeJobAbort !== null && activeJobAbort.signal.aborted)) {
@@ -3038,7 +3059,7 @@ async function applyUpdates(ctx, names, pinned = null, job = null, options = nul
       `updated: ${installed.map(item => `${item.name} ${item.current} -> ${item.latest}`).join(', ')}`,
       `whitelist entries added: ${allowed}`,
       `hot swap: ${swap.ok === true ? 'ok' : swap.reason}`,
-      `idle gate: ${unguarded ? 'unavailable (host exposes no agents service)' : 'held'}`,
+      `idle gate: ${forced ? 'skipped at the user\'s request' : unguarded ? 'unavailable (host exposes no agents service)' : 'held'}`,
       '',
       result.output.slice(-4000),
     ].join('\n'),
@@ -3046,7 +3067,10 @@ async function applyUpdates(ctx, names, pinned = null, job = null, options = nul
   // 两条提醒可以同时成立（部分失败 + 没有维护门），拼在一起而不是互相覆盖。
   const notes = []
   if (failures.length > 0) notes.push(`已更新 ${installed.length} 个；${failures.length} 个没装上（见失败详情），它们仍是旧版本`)
-  if (unguarded) notes.push('宿主没有 agents 服务：这次没等所有会话空闲就改动了 node_modules')
+  if (unguarded && !forced) notes.push('宿主没有 agents 服务：这次没等所有会话空闲就改动了 node_modules')
+  // A forced run is reported as what it is: the user asked, so the warning is
+  // informational rather than an accident that happened to the host.
+  if (forced) notes.push('按你的要求没有等待会话空闲：安装期间那一轮会话可能读到半新半旧的模块')
   return {
     ok: true,
     updated: installed.map(item => ({ name: item.name, from: item.current, to: item.latest })),
@@ -3059,6 +3083,9 @@ async function applyUpdates(ctx, names, pinned = null, job = null, options = nul
     restart: swap.ok !== true,
     // 没有维护门时如实上报：用户有权知道这次是在会话可能正跑着的时候改了 node_modules。
     ...(unguarded ? { unguarded: true } : {}),
+    // A forced run is its own fact, not a variety of unguarded: it happened
+    // because the user asked for it, and the caller may want to say so.
+    ...(forced ? { forced: true } : {}),
     ...(notes.length > 0 ? { message: notes.join('；') } : {}),
     log,
   }
@@ -4787,11 +4814,15 @@ async function handle(ctx, req, res) {
     try {
       const body = await readJsonBody(req)
       const names = Array.isArray(body.names) ? body.names : []
+      // `force` is the caller saying "install now even though a session is mid-turn".
+      // It does not skip the maintenance gate; it gives up waiting for it and says
+      // so in the result. Only an explicit request may set this.
+      const force = body.force === true
       // 任务先在宿主登记再开跑：请求断了（面板关了、标签页没了）它照样跑完，
       // 结果写进 job.json，下次打开面板时由 /job 接回来。
       const job = beginJob('updates', names)
       try {
-        const result = await applyUpdates(ctx, names, null, job)
+        const result = await applyUpdates(ctx, names, null, job, force ? { force: true } : null)
         endJob(job, result)
         return send(res, 200, Object.assign({}, result, { jobId: job.id }))
       } catch (error) {

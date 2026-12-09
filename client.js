@@ -185,6 +185,8 @@ window.__ModuleLoader__.load({
         queueClear: 'Clear queue',
         updateQueued: 'Queued',
         queueHint: 'It installs right after the current job finishes',
+        queueForce: 'Install now',
+        queueForceHint: 'Install without waiting for the running session. Files are replaced while that turn is still using them.',
         jobRollingBack: 'Rolling back — this cannot be cancelled',
         jobPhaseWait: 'waiting for sessions to go idle',
         offlineTag: 'switched off',
@@ -393,6 +395,8 @@ window.__ModuleLoader__.load({
         queueClear: '清空队列',
         updateQueued: '已排队',
         queueHint: '当前任务结束后自动装它',
+        queueForce: '立即安装',
+        queueForceHint: '不等正在跑的会话结束就装。那一轮会话可能读到半新半旧的模块。',
         jobRollingBack: '正在回滚，这一步不能取消',
         jobPhaseWait: '等待会话空闲',
         offlineTag: '已关闭',
@@ -966,6 +970,12 @@ function jobPhaseKey(phase) {
       '.pd-jobbar-cancel{margin-left:auto;border:0;background:transparent;padding:0 4px;font-size:12px;',
       'color:var(--dsw-alias-label-secondary,#666);cursor:pointer}',
       '.pd-jobbar-cancel:hover{color:var(--dsw-alias-label-primary,#111)}',
+      // 队列横幅里唯一一条「不等了」的出路。它挨着清空队列，但颜色说的是
+      // 警告不是危险：安装本身是用户要的，风险是那个没跑完的会话。
+      '.pd-jobbar-force{margin-left:auto;padding:2px 8px;border-radius:6px;',
+      'border:1px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-base);',
+      'font:inherit;font-size:12px;cursor:pointer;color:var(--dsw-alias-state-warn-label,#8a6d3b)}',
+      '.pd-jobbar-force:hover{background:var(--dsw-alias-interactive-bg-hover)}',
       '.pd-toolbar{position:sticky;top:0;z-index:3;display:flex;flex-direction:column;gap:8px;',
       'margin:0 -24px 14px;padding:10px 24px;background:var(--dsw-alias-bg-base);',
       'border-bottom:1px solid var(--dsw-alias-border-l1)}',
@@ -1773,7 +1783,11 @@ function jobPhaseKey(phase) {
           }
         }, [updatesBusy, t]);
 
-        const applyUpdates = React.useCallback(async (explicitNames) => {
+        // `force` is passed only from a control the user pressed with the intent
+        // "install now, do not wait for the sessions to go idle". Everything else
+        // keeps waiting, because rewriting node_modules under a live turn can leave
+        // that turn holding half-old modules.
+        const applyUpdates = React.useCallback(async (explicitNames, force) => {
           if (updatesBusy !== '') return;
         // 「一键更新」作用于：勾上（自动名单）且有新版的行。勾选本身就是设置，
           // 落在 state.json 的 auto 里，所以这里没有临时勾选状态——关掉面板再打开，
@@ -1796,10 +1810,13 @@ function jobPhaseKey(phase) {
             // 一个包失败会让后面的渠道一个都不跑，前面已成功的也拿不到报告。
             const results = [];
             if (plan.npm.length > 0) {
+              // Built here so the channel keeps one statement, and so the only
+              // difference between a normal run and a forced one is this body.
+              const npmBody = force === true ? { names: plan.npm, force: true } : { names: plan.npm };
               try {
                 // A registry download per package; the host serializes them under one
                 // maintenance hold, so this can legitimately outlive the default budget.
-                results.push(await request('/updates', { names: plan.npm }, { timeoutMs: WRITE_TIMEOUT_MS }));
+                results.push(await request('/updates', npmBody, { timeoutMs: WRITE_TIMEOUT_MS }));
               } catch (error) {
                 results.push(failureEntry(error, plan.npm.join(', ')));
               }
@@ -4034,6 +4051,27 @@ function jobPhaseKey(phase) {
                     'div',
                     { className: 'pd-jobbar' },
                     h('span', null, t('queuedNote', { n: String(queued.length) }) + ' · ' + queued.join(', ')),
+                    // 队列里等着的条目多半是因为「还有会话在跑」才没装上。给一条
+                    // 明说的出路：用户自己承担风险时可以不排队，直接装。
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'pd-jobbar-force',
+                        title: t('queueForceHint'),
+                        onClick: async () => {
+                          try {
+                            await request('/queue/clear', {});
+                          } catch (error) {
+                            void error;
+                          }
+                          setQueued([]);
+                          setQueuedRaw([]);
+                          await applyUpdates(queued, true);
+                        },
+                      },
+                      t('queueForce'),
+                    ),
                     h(
                       'button',
                       {

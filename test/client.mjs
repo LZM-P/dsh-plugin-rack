@@ -314,6 +314,25 @@ check(CSS.includes('.pd-tag-warn'), 'the switched-off tag reuses the warn tag st
   check(note.indexOf('3') >= 0, 'a refused entry reports how many times it tried')
 }
 
+// ── "install now" is an explicit choice, not the default ─────────────────────
+{
+  const panel = readFileSync(join('src', 'client', 'panel.js'), 'utf8')
+  const index = readFileSync(join('index.js'), 'utf8')
+  check(panel.includes('const applyUpdates = React.useCallback(async (explicitNames, force) =>'), 'the update path takes an explicit force flag')
+  check(panel.includes('force === true ? { names: plan.npm, force: true } : { names: plan.npm }'), 'only a forced run asks the host to skip the wait')
+  check(panel.includes("t('queueForce')"), 'the queue banner offers the escape hatch')
+  check(panel.includes("t('queueForceHint')"), 'the escape hatch says what it risks')
+  check(index.includes('const force = body.force === true'), 'the host accepts force only when asked')
+  check(index.includes('if (force) {'), 'the gate wait gives up when forced')
+  check(index.includes('ungated.forced = true'), 'a forced run is marked as forced, not as a missing gate')
+  check(index.includes("...(forced ? { forced: true } : {})"), 'the result tells the caller it was forced')
+  check(!panel.includes('applyUpdates(candidatesRef.current, true)'), 'nothing forces automatically')
+  eq(DICT.en.queueForce, 'Install now', 'the English label names the action')
+  eq(DICT.zh.queueForce, '立即安装', 'the Chinese label names the action')
+  check(DICT.en.queueForceHint.indexOf('waiting') >= 0, 'the English hint says what is being skipped')
+  check(DICT.zh.queueForceHint.indexOf('不等') >= 0, 'the Chinese hint says what is being skipped')
+}
+
 // ── the generated file is in sync with its parts ─────────────────────────────
 const build = spawnSync(process.execPath, ['scripts/build-client.mjs', '--check'], { encoding: 'utf8' })
 eq(build.status, 0, 'client.js matches src/client/*.js (run node scripts/build-client.mjs)')

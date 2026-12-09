@@ -45,6 +45,12 @@
       '.pd-jobbar-cancel{margin-left:auto;border:0;background:transparent;padding:0 4px;font-size:12px;',
       'color:var(--dsw-alias-label-secondary,#666);cursor:pointer}',
       '.pd-jobbar-cancel:hover{color:var(--dsw-alias-label-primary,#111)}',
+      // 队列横幅里唯一一条「不等了」的出路。它挨着清空队列，但颜色说的是
+      // 警告不是危险：安装本身是用户要的，风险是那个没跑完的会话。
+      '.pd-jobbar-force{margin-left:auto;padding:2px 8px;border-radius:6px;',
+      'border:1px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-base);',
+      'font:inherit;font-size:12px;cursor:pointer;color:var(--dsw-alias-state-warn-label,#8a6d3b)}',
+      '.pd-jobbar-force:hover{background:var(--dsw-alias-interactive-bg-hover)}',
       '.pd-toolbar{position:sticky;top:0;z-index:3;display:flex;flex-direction:column;gap:8px;',
       'margin:0 -24px 14px;padding:10px 24px;background:var(--dsw-alias-bg-base);',
       'border-bottom:1px solid var(--dsw-alias-border-l1)}',
