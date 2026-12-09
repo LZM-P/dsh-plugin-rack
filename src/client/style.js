@@ -51,6 +51,11 @@
       'border:1px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-base);',
       'font:inherit;font-size:12px;cursor:pointer;color:var(--dsw-alias-state-warn-label,#8a6d3b)}',
       '.pd-jobbar-force:hover{background:var(--dsw-alias-interactive-bg-hover)}',
+      // 点赞入口：和刷新同一排、同一形状，但用一颗星标出它不是操作而是
+      // 一条外链。hover 才上金色，免得它在工具栏里抢走注意力。
+      '.pd-star{display:inline-flex;align-items:center;gap:4px;text-decoration:none}',
+      '.pd-star-mark{color:var(--dsw-alias-label-tertiary,#999);font-size:13px;line-height:1}',
+      '.pd-star:hover .pd-star-mark{color:#e8a317}',
       '.pd-toolbar{position:sticky;top:0;z-index:3;display:flex;flex-direction:column;gap:8px;',
       'margin:0 -24px 14px;padding:10px 24px;background:var(--dsw-alias-bg-base);',
       'border-bottom:1px solid var(--dsw-alias-border-l1)}',

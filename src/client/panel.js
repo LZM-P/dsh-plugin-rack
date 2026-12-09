@@ -4,6 +4,9 @@
     const PANEL_ID = 'plugin-rack';
     const API = '/api/dsh-plugin-rack';
     const NS = 'plugin-rack';
+    // 仓库地址是按钮唯一的去处。写成常量而不是从 host 取：它是这个面板
+    // 自己的身份，不随安装位置或版本变化。
+    const REPO_URL = 'https://github.com/LZM-P/dsh-plugin-rack';
     async function request(path, body, options) {
       const timeoutMs =
         options && typeof options.timeoutMs === 'number' ? options.timeoutMs : DEFAULT_TIMEOUT_MS;
@@ -2782,6 +2785,21 @@
                   onClick: view === 'skills' ? () => void loadSkills() : load,
                 },
                 t('refresh'),
+              ),
+              // 一条通往仓库的路。用真正的 <a> 而不是 window.open：新标签、
+              // 中键、右键“在新窗口打开”和悬停看地址都照常工作，弹窗拦截器
+              // 也不会把它当成脚本弹出的广告拦掉。
+              h(
+                'a',
+                {
+                  className: 'pd-btn pd-star',
+                  href: REPO_URL,
+                  target: '_blank',
+                  rel: 'noreferrer noopener',
+                  title: t('starHint'),
+                },
+                h('span', { className: 'pd-star-mark', 'aria-hidden': 'true' }, '★'),
+                t('star'),
               ),
               (view === 'skills' ? skillsLoading : busy)
                 ? h(

@@ -13,6 +13,8 @@ window.__ModuleLoader__.load({
         title: 'Plugin rack',
         subtitle: 'Per-plugin power switch and an auto/manual flag that decides who follows the one-click actions.',
         refresh: 'Refresh',
+        star: 'Star on GitHub',
+        starHint: 'Open the repository and leave a star',
         enableAll: 'Turn all on',
         disableAll: 'Turn all off',
         markAllAuto: 'All auto',
@@ -231,6 +233,8 @@ window.__ModuleLoader__.load({
         title: '插件管理',
         subtitle: '每个插件一个开关，外加「自动 / 手动」标记：只有标为自动的插件才受一键开启 / 关闭影响。',
         refresh: '刷新',
+        star: '去 GitHub 点个赞',
+        starHint: '打开仓库，给个 Star',
         enableAll: '一键全部开启',
         disableAll: '一键全部关闭',
         colPower: '开关',
@@ -1015,6 +1019,11 @@ function jobPhaseKey(phase) {
       'border:1px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-base);',
       'font:inherit;font-size:12px;cursor:pointer;color:var(--dsw-alias-state-warn-label,#8a6d3b)}',
       '.pd-jobbar-force:hover{background:var(--dsw-alias-interactive-bg-hover)}',
+      // 点赞入口：和刷新同一排、同一形状，但用一颗星标出它不是操作而是
+      // 一条外链。hover 才上金色，免得它在工具栏里抢走注意力。
+      '.pd-star{display:inline-flex;align-items:center;gap:4px;text-decoration:none}',
+      '.pd-star-mark{color:var(--dsw-alias-label-tertiary,#999);font-size:13px;line-height:1}',
+      '.pd-star:hover .pd-star-mark{color:#e8a317}',
       '.pd-toolbar{position:sticky;top:0;z-index:3;display:flex;flex-direction:column;gap:8px;',
       'margin:0 -24px 14px;padding:10px 24px;background:var(--dsw-alias-bg-base);',
       'border-bottom:1px solid var(--dsw-alias-border-l1)}',
@@ -1273,6 +1282,9 @@ function jobPhaseKey(phase) {
     const PANEL_ID = 'plugin-rack';
     const API = '/api/dsh-plugin-rack';
     const NS = 'plugin-rack';
+    // 仓库地址是按钮唯一的去处。写成常量而不是从 host 取：它是这个面板
+    // 自己的身份，不随安装位置或版本变化。
+    const REPO_URL = 'https://github.com/LZM-P/dsh-plugin-rack';
     async function request(path, body, options) {
       const timeoutMs =
         options && typeof options.timeoutMs === 'number' ? options.timeoutMs : DEFAULT_TIMEOUT_MS;
@@ -4051,6 +4063,21 @@ function jobPhaseKey(phase) {
                   onClick: view === 'skills' ? () => void loadSkills() : load,
                 },
                 t('refresh'),
+              ),
+              // 一条通往仓库的路。用真正的 <a> 而不是 window.open：新标签、
+              // 中键、右键“在新窗口打开”和悬停看地址都照常工作，弹窗拦截器
+              // 也不会把它当成脚本弹出的广告拦掉。
+              h(
+                'a',
+                {
+                  className: 'pd-btn pd-star',
+                  href: REPO_URL,
+                  target: '_blank',
+                  rel: 'noreferrer noopener',
+                  title: t('starHint'),
+                },
+                h('span', { className: 'pd-star-mark', 'aria-hidden': 'true' }, '★'),
+                t('star'),
               ),
               (view === 'skills' ? skillsLoading : busy)
                 ? h(

@@ -361,6 +361,19 @@ check(CSS.includes('.pd-tag-warn'), 'the switched-off tag reuses the warn tag st
   eq(DICT.zh.jobNothing, '没有需要更新的内容', 'the Chinese no-op label is plain')
 }
 
+// ── there is a way to reach the repository ───────────────────────────────────
+{
+  const panel = readFileSync(join('src', 'client', 'panel.js'), 'utf8')
+  check(panel.includes("const REPO_URL = 'https://github.com/LZM-P/dsh-plugin-rack'"), 'the panel knows where its own repository lives')
+  check(panel.includes('href: REPO_URL'), 'the star control is a real link, not a script popup')
+  check(panel.includes("target: '_blank'"), 'clicking it opens a new tab')
+  check(panel.includes("rel: 'noreferrer noopener'"), 'the new tab cannot reach back through window.opener')
+  check(!/window\.open\(REPO_URL/.test(panel), 'no popup call that an extension would block')
+  eq(DICT.en.star, 'Star on GitHub', 'the English label says what happens')
+  eq(DICT.zh.star, '去 GitHub 点个赞', 'the Chinese label says what happens')
+  check(DICT.en.starHint.length > 0 && DICT.zh.starHint.length > 0, 'both tooltips explain the click')
+}
+
 // ── the generated file is in sync with its parts ─────────────────────────────
 const build = spawnSync(process.execPath, ['scripts/build-client.mjs', '--check'], { encoding: 'utf8' })
 eq(build.status, 0, 'client.js matches src/client/*.js (run node scripts/build-client.mjs)')
