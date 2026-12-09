@@ -347,6 +347,20 @@ check(CSS.includes('.pd-tag-warn'), 'the switched-off tag reuses the warn tag st
   eq(skillRootTitle(null, zh), '', 'a missing root names nothing instead of crashing')
 }
 
+// ── "nothing to update" is not a failure ─────────────────────────────────────
+{
+  const panel = readFileSync(join('src', 'client', 'panel.js'), 'utf8')
+  const index = readFileSync(join('index.js'), 'utf8')
+  check(index.includes('unchanged: true'), 'a run with nothing eligible reports success, not an error')
+  check(index.includes('没有可升级的版本'), 'the host names the reason instead of saying "failed"')
+  check(index.includes('job.unchanged ='), 'the no-op flag reaches job.json')
+  check(panel.includes("current.ok === true && current.unchanged === true"), 'the background toast reads the no-op flag first')
+  check(panel.includes("t('jobNothing')"), 'the panel says there was nothing to do')
+  check(!/if \(targets\.length === 0\) return \{ ok: false/.test(index), 'an empty target list is never reported as a failure')
+  eq(DICT.en.jobNothing, 'Nothing needed updating', 'the English no-op label is plain')
+  eq(DICT.zh.jobNothing, '没有需要更新的内容', 'the Chinese no-op label is plain')
+}
+
 // ── the generated file is in sync with its parts ─────────────────────────────
 const build = spawnSync(process.execPath, ['scripts/build-client.mjs', '--check'], { encoding: 'utf8' })
 eq(build.status, 0, 'client.js matches src/client/*.js (run node scripts/build-client.mjs)')

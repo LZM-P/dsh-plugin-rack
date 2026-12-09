@@ -202,6 +202,7 @@ window.__ModuleLoader__.load({
         jobPhaseInstall: 'installing',
         rowUpdating: 'updating',
         jobDone: 'Background update finished',
+        jobNothing: 'Nothing needed updating',
         jobFailed: 'Background update failed',
         jobInterrupted: 'The last update never finished (host restarted or interrupted)',
         connLost: 'The host reloaded its config to apply the change; refresh if the list looks stale',
@@ -417,6 +418,7 @@ window.__ModuleLoader__.load({
         jobPhaseInstall: '正在安装',
         rowUpdating: '更新中',
         jobDone: '后台更新已完成',
+        jobNothing: '没有需要更新的内容',
         jobFailed: '后台更新失败',
         jobInterrupted: '上次更新没跑完（宿主重启或中断）',
         connLost: '宿主为应用这次改动重载了配置，连接断了一下；列表没更新就刷新页面',
@@ -2301,7 +2303,13 @@ function jobPhaseKey(phase) {
               // 只报十分钟内结束的那次：几周前的旧结果不该在打开面板时冒出来。
               const age = Date.now() - Date.parse(current.finishedAt);
               if (Number.isFinite(age) && age > 10 * 60 * 1000) return;
-              if (current.ok === true) {
+              if (current.ok === true && current.unchanged === true) {
+                // A run that found nothing to install is not a failure either:
+                // the host says why (a linked package has no registry version)
+                // and the panel repeats that instead of inventing a problem.
+                const why = typeof current.message === 'string' && current.message.length > 0 ? ': ' + current.message : '';
+                setToast({ kind: 'ok', text: t('jobNothing') + why });
+              } else if (current.ok === true) {
                 setToast({ kind: 'ok', text: t('jobDone') });
               } else if (current.interrupted === true) {
                 setToast({ kind: 'warn', text: t('jobInterrupted') });

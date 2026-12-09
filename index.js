@@ -491,7 +491,10 @@ function endJob(job, result) {
   // failure a moment later.
   if (job.cancelled === true && job.ok !== true) job.message = previousMessage
   job.restart = result !== null && typeof result === 'object' && result.restart === true
-  // 跑完了就没有「正在装」这一说了，留着会让最后一轮的行一直转圈。
+  // "Nothing needed doing" has to survive into job.json, otherwise the panel
+  // reads ok:true with an empty updated[] and cannot tell a no-op run from one
+  // that silently installed nothing.
+  job.unchanged = result !== null && typeof result === 'object' && result.unchanged === true  // 跑完了就没有「正在装」这一说了，留着会让最后一轮的行一直转圈。
   job.installing = []
   // extras 的单包结果（file-upgrade / repull / pin）只带 name/from/to，不带
   // updated 数组。不归一化的话 job.json 永远记 updated:[]，面板补报「后台更新
@@ -2779,8 +2782,27 @@ async function applyUpdates(ctx, names, pinned = null, job = null, options = nul
     const entry = byName.get(name)
     if (entry !== undefined && !targets.some(item => item.name === name)) targets.push(entry)
   }
-  if (targets.length === 0) return { ok: false, message: 'no eligible package to update' }
-
+  // Nothing to do is not a failure.
+  //
+  // eligibleDeps drops hosts-scope names and any spec it cannot read as a
+  // version, which is exactly what a `link:` or `file:` dependency is: it has
+  // no registry version to move to, so there is nothing here to install. The
+  // caller only ever reaches this by naming such a package (or by naming one
+  // that is not a dependency at all), and painting that red taught people the
+  // panel was broken when it had correctly done nothing.
+  if (targets.length === 0) {
+    const known = new Set(Object.keys(facts.deps))
+    const linked = wanted.filter(name => known.has(name) && !byName.has(name))
+    return {
+      ok: true,
+      unchanged: true,
+      skipped: wanted,
+      message:
+        linked.length > 0
+          ? `这些包不是从 npm 安装的（本地链接或本地压缩包），没有可升级的版本：${linked.join(', ')}`
+          : '没有可更新的包',
+    }
+  }
   const planned = []
   const outOfRange = []
   const registryBase = await configuredRegistry(ctx)

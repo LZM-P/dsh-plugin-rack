@@ -1034,7 +1034,13 @@
               // 只报十分钟内结束的那次：几周前的旧结果不该在打开面板时冒出来。
               const age = Date.now() - Date.parse(current.finishedAt);
               if (Number.isFinite(age) && age > 10 * 60 * 1000) return;
-              if (current.ok === true) {
+              if (current.ok === true && current.unchanged === true) {
+                // A run that found nothing to install is not a failure either:
+                // the host says why (a linked package has no registry version)
+                // and the panel repeats that instead of inventing a problem.
+                const why = typeof current.message === 'string' && current.message.length > 0 ? ': ' + current.message : '';
+                setToast({ kind: 'ok', text: t('jobNothing') + why });
+              } else if (current.ok === true) {
                 setToast({ kind: 'ok', text: t('jobDone') });
               } else if (current.interrupted === true) {
                 setToast({ kind: 'warn', text: t('jobInterrupted') });
