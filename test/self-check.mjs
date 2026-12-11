@@ -88,6 +88,25 @@ console.log('routes')
   console.log('  (' + routes.size + ' routes, ' + documented.size + ' documented)')
 }
 
+console.log('error mapping')
+{
+  // A release bumps package.json without touching source, so a hot-reloaded module
+  // must report the version on disk instead of the constant captured at load.
+  check('version is read at request time', /function pluginVersion\(/.test(index))
+  check('no handler reports the load-time constant', !/version:\s*VERSION\b/.test(index))
+  // Expected refusals are the caller's problem, not a server fault: a plain Error
+  // maps to 500, which made "unknown bundle" look like a crash.
+  for (const [label, needle] of [
+    ['unknown entry id', 'throw new HttpError(404, `unknown entry id:'],
+    ['missing entryId', "throw new HttpError(400, 'entryId is required')"],
+    ['unknown roster mode', 'throw new HttpError(400, `unknown roster mode:'],
+    ['self-uninstall conflict', "throw new HttpError(409, '不能卸载正在运行的面板本身"],
+    ['managed-bundle conflict', 'throw new HttpError(409, `${target} 由宿主管理'],
+  ]) {
+    check('expected rejection is 4xx: ' + label, index.includes(needle))
+  }
+}
+
 console.log('react hook order')
 {
   // The panel returns early while data is still loading. A hook below that

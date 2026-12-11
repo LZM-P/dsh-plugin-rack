@@ -89,6 +89,24 @@ const require = createRequire(import.meta.url)
 // the user and to the update checker, and a hand-maintained copy drifted from
 // the published version the first time it mattered.
 const VERSION = require('./package.json').version
+
+/**
+ * The version to report right now.
+ *
+ * A hot reload can keep this module alive while package.json has already
+ * moved on (the release flow bumps the version without touching source), so
+ * the constant above is only a fallback. Reading the file per request keeps
+ * /ping and /state honest after every release.
+ *
+ * @returns {string}
+ */
+function pluginVersion() {
+  try {
+    return JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version
+  } catch {
+    return VERSION
+  }
+}
 // The package was called dsh-plugin-dashboard before the public release. Keep
 // the old name recognised so a half-migrated install still treats the panel as
 // itself — otherwise "turn everything off" would switch off the very route
@@ -1197,7 +1215,7 @@ function linksOf(manifest) {
 async function detailFor(ctx, entryId) {
   const rows = await readRows(ctx)
   const row = rows.find(item => item.entryId === entryId)
-  if (row === undefined) throw new Error(`unknown entry id: ${entryId}`)
+  if (row === undefined) throw new HttpError(404, `unknown entry id: ${entryId}`)
 
   const found = manifestFor(row.moduleName, profileDir(rows))
   const manifest = found === null ? null : found.manifest
@@ -1369,7 +1387,7 @@ async function snapshot(ctx) {
 
   return {
     ok: true,
-    version: VERSION,
+    version: pluginVersion(),
     rows,
 
     roster: state.auto.slice(),
@@ -1487,7 +1505,7 @@ async function offlineBundles(ctx) {
 }
 async function actPlugin(ctx, body) {
   const entryId = typeof body.entryId === 'string' ? body.entryId : ''
-  if (entryId.length === 0) throw new Error('entryId is required')
+  if (entryId.length === 0) throw new HttpError(400, 'entryId is required')
 
   const rows = await readRows(ctx)
   const row = rows.find(candidate => candidate.entryId === entryId)
@@ -1913,7 +1931,7 @@ async function actRoster(ctx, mode, scope, auto) {
 
   // 'group' 按范围（installed/core/failed），'names' 按包名列表——更新页的
   // 「全选 / 全不选」用它，一次请求改完整份名单，不用发 N 个单行请求。
-  if (mode !== 'group' && mode !== 'names') throw new Error(`unknown roster mode: ${mode}`)
+  if (mode !== 'group' && mode !== 'names') throw new HttpError(400, `unknown roster mode: ${mode}`)
   const pick = mode === 'group'
     ? rows.filter(row => inScope(row, scope))
     : rows.filter(row => Array.isArray(scope) && scope.includes(row.name))
@@ -4454,10 +4472,10 @@ async function listRemovable(ctx) {
 async function actUninstall(ctx, name) {
   if (typeof name !== 'string' || name.trim().length === 0) throw new HttpError(400, 'name is required')
   const target = name.trim()
-  if (SELF_NAMES.includes(target)) throw new Error('不能卸载正在运行的面板本身，请用宿主自带的插件管理器')
+  if (SELF_NAMES.includes(target)) throw new HttpError(409, '不能卸载正在运行的面板本身，请用宿主自带的插件管理器')
   const bundle = await bundleFor(ctx, target)
-  if (bundle === null) throw new Error(`${target} 不是本 profile 挂载的 bundle，无法卸载`)
-  if (bundle.removable !== true) throw new Error(`${target} 由宿主管理，不允许卸载`)
+  if (bundle === null) throw new HttpError(400, `${target} 不是本 profile 挂载的 bundle，无法卸载`)
+  if (bundle.removable !== true) throw new HttpError(409, `${target} 由宿主管理，不允许卸载`)
   const facts = profileFacts(ctx)
   const backup = new Map()
   if (facts !== null) {
@@ -4743,7 +4761,7 @@ async function handle(ctx, req, res) {
   if (method === 'GET' && (path === '/ping' || path === '/')) {
     return send(res, 200, {
       ok: true,
-      version: VERSION,
+      version: pluginVersion(),
       statePath: stateFile(),
       // Which interpreter would run pnpm; a console node keeps it windowless.
       pnpmNode: nodeRuntime(),
