@@ -31,6 +31,9 @@
  *   GET  /api/dsh-plugin-rack/summary     read-only rows for scripts and future agent tools
  *   GET  /api/dsh-plugin-rack/job         the install running now, or the last one that finished
  *   POST /api/dsh-plugin-rack/job         { action: 'cancel' }  stop the run that is executing now
+ *   GET  /api/dsh-plugin-rack/queue       the persisted update queue, without job state
+ *   POST /api/dsh-plugin-rack/queue/add   { name | names, action? }  queue an update for the next idle window
+ *   POST /api/dsh-plugin-rack/queue/clear drop every queued entry
  *
  * Bodies must be `application/json` (anything else answers 415), a known path
  * with the wrong verb answers 405, and only one write operation runs at a time
@@ -109,6 +112,7 @@ const ROUTES = {
   '/install': ['POST'],
   '/uninstall': ['POST'],
   '/plugin': ['POST'],
+  '/bundle': ['POST'],
   '/bulk': ['POST'],
   '/roster': ['POST'],
   // 技能：本插件自己扫、自己存开关，不经过别的插件。
@@ -120,6 +124,10 @@ const ROUTES = {
   '/summary': ['GET'],
   // 后台更新任务：面板关掉之后 pnpm 还在跑，重新打开时用它把进度接回来。
   '/job': ['GET', 'POST'],
+  // 队列：queue.json 是唯一真源，add/clear 写它，GET 只读。
+  '/queue': ['GET'],
+  '/queue/add': ['POST'],
+  '/queue/clear': ['POST'],
 }
 
 export const name = 'plugin-rack'
@@ -4769,6 +4777,11 @@ async function handle(ctx, req, res) {
   // 上一次/正在跑的更新任务。面板可能在中途被关掉，回来时靠这个续上进度。
   if (method === 'GET' && path === '/job') {
     return send(res, 200, { ok: true, job: jobStatus(), queue: readQueue() })
+  }
+  // 单独读队列：/job 里虽然带着它，但只想看「在排什么」的脚本
+  // 不该被迫连任务状态一起拉。
+  if (method === 'GET' && path === '/queue') {
+    return send(res, 200, { ok: true, queue: readQueue() })
   }
   // 取消正在跑的那一次。下载阶段能立刻停，pnpm 阶段只能等它退出。
   if (method === 'POST' && path === '/job') {

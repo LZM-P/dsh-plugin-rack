@@ -343,6 +343,10 @@ check(CSS.includes('.pd-tag-warn'), 'the switched-off tag reuses the warn tag st
   eq(skillRootTitle({ key: 'plugins', label: 'plugins' }, zh), '插件自带', 'the bundled root is named in Chinese')
   eq(skillRootTitle({ key: 'user', label: 'user' }, en), 'Your skills', 'the same root is named in English')
   eq(skillRootTitle({ key: 'future-scope', label: 'future-scope' }, zh), 'future-scope', 'an unknown root keeps its own label')
+  eq(skillRootTitle({ key: 'project:D:\\YCW\\demo', label: 'project' }, zh), '当前项目', 'a project root with a path suffix is named in Chinese')
+  eq(skillRootTitle({ key: 'project-agents:D:\\YCW\\demo', label: 'project' }, zh), '当前项目（共享）', 'the shared project root is named in Chinese too')
+  eq(skillRootTitle({ key: 'project:D:\\YCW\\demo', label: 'project' }, en), 'This project', 'the scoped lookup works in English as well')
+  eq(skillRootTitle({ key: 'future-scope:whatever', label: 'Custom' }, zh), 'Custom', 'an unknown scoped key still shows the host label')
   eq(skillRootTitle({ key: 'future-scope', label: 'Custom' }, zh), 'Custom', 'an unknown key still shows the host label')
   eq(skillRootTitle(null, zh), '', 'a missing root names nothing instead of crashing')
 }

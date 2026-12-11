@@ -403,10 +403,21 @@ export function updatableTotal(updates, extras, isWatched) {
 export function skillRootTitle(root, t) {
   const key = root !== null && typeof root === 'object' ? String(root.key ?? '') : '';
   if (key !== '') {
-    const translated = t('skillRoot:' + key);
-    // A missing dictionary entry comes back as the key itself; treat that as
-    // "no translation" rather than printing "skillRoot:user" to a user.
-    if (typeof translated === 'string' && translated !== '' && translated !== 'skillRoot:' + key) return translated;
+    const lookup = (name) => {
+      const translated = t('skillRoot:' + name);
+      // A missing dictionary entry comes back as the key itself; treat that as
+      // "no translation" rather than printing "skillRoot:user" to a user.
+      return typeof translated === 'string' && translated !== '' && translated !== 'skillRoot:' + name ? translated : null;
+    };
+    const direct = lookup(key);
+    if (direct !== null) return direct;
+    // 项目级根带路径后缀（project:D:\… / project-agents:D:\…），字典里只有
+    // 裸前缀；取第一个冒号前的部分再查一次，中文界面才不会露出英文 label。
+    const colon = key.indexOf(':');
+    if (colon > 0) {
+      const scoped = lookup(key.slice(0, colon));
+      if (scoped !== null) return scoped;
+    }
   }
   if (root !== null && typeof root === 'object' && typeof root.label === 'string' && root.label !== '') return root.label;
   return key;
