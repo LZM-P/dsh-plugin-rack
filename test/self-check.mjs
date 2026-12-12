@@ -107,6 +107,11 @@ console.log('error mapping')
   }
 }
 
+  check('unknown plugin row is 404', index.includes('throw new HttpError(404, `plugin row not found:'))
+  check('extras validates before creating a job', index.includes('name is required') && index.includes('action must be repull, pin or file-upgrade'))
+  check('skills note rejects an unknown skill', index.includes('throw new HttpError(404, `skill not found:'))
+  check('state snapshot has a short cache', index.includes('function cachedSnapshot(') && index.includes('STATE_CACHE_MS') && index.includes('await cachedSnapshot(ctx)'))
+
 console.log('react hook order')
 {
   // The panel returns early while data is still loading. A hook below that

@@ -505,6 +505,7 @@ function beginJob(kind, names) {
   activeJobAbort = new AbortController()
   activeJobStage = 'start'
   persistJob(job)
+  clearStateCache()
   return job
 }
 
@@ -540,6 +541,7 @@ function endJob(job, result) {
     activePnpmChild = null
   }
   persistJob(job)
+  clearStateCache()
   return job
 }
 
@@ -1509,7 +1511,7 @@ async function actPlugin(ctx, body) {
 
   const rows = await readRows(ctx)
   const row = rows.find(candidate => candidate.entryId === entryId)
-  if (row === undefined) return { ok: false, result: { entryId, ok: false, message: 'plugin row not found' } }
+  if (row === undefined) throw new HttpError(404, `plugin row not found: ${entryId}`)
 
   let result
   if (typeof body.enabled === 'boolean') {
@@ -1762,6 +1764,53 @@ let bulkJob = null
  */
 let mutationBusy = false
 
+/**
+ * /state 每 1.2 秒轮询一次，每次都列出整个 profile。
+ * 一秒内的短缓存让并发轮询不再重复扫描；有变更或任务在跑时绝不命中。
+ */
+let stateCache = null
+let stateCacheAt = 0
+let stateCachePending = null
+let stateCacheGeneration = 0
+const STATE_CACHE_MS = 1000
+
+function clearStateCache() {
+  stateCache = null
+  stateCacheAt = 0
+  stateCachePending = null
+  stateCacheGeneration += 1
+}
+
+function stateCacheAllowed() {
+  if (mutationBusy) return false
+  if (bulkJob !== null && bulkJob.running) return false
+  // activeJob 没有 running 字段，非 null 就代表更新任务还在跑。
+  if (activeJob !== null) return false
+  return true
+}
+
+async function cachedSnapshot(ctx) {
+  if (!stateCacheAllowed()) return snapshot(ctx)
+  if (stateCache !== null && Date.now() - stateCacheAt < STATE_CACHE_MS) {
+    return { ...stateCache, version: pluginVersion() }
+  }
+  if (stateCachePending !== null) return stateCachePending
+  const generation = stateCacheGeneration
+  const pending = snapshot(ctx)
+    .then((next) => {
+      if (stateCacheAllowed() && stateCacheGeneration === generation) {
+        stateCache = next
+        stateCacheAt = Date.now()
+      }
+      return next
+    })
+    .finally(() => {
+      if (stateCachePending === pending) stateCachePending = null
+    })
+  stateCachePending = pending
+  return pending
+}
+
 const BUSY_MESSAGE = '已经有一个安装 / 卸载 / 更新 / 批量操作在进行中，等它结束再试'
 
 function beginMutation() {
@@ -1773,6 +1822,7 @@ function beginMutation() {
 
 function endMutation() {
   mutationBusy = false
+  clearStateCache()
 }
 
 function bulkSnapshot() {
@@ -4769,7 +4819,7 @@ async function handle(ctx, req, res) {
     })
   }
   if (method === 'GET' && path === '/state') {
-    return send(res, 200, await snapshot(ctx))
+    return send(res, 200, await cachedSnapshot(ctx))
   }
   // 技能：本插件自己扫描、自己存开关。不依赖任何别的插件。
   if (method === 'GET' && path === '/skills') {
@@ -4789,8 +4839,15 @@ async function handle(ctx, req, res) {
     const body = await readJsonBody(req)
     const name = body !== null && typeof body === 'object' ? body.name : null
     const note = body !== null && typeof body === 'object' ? body.note : ''
+    if (typeof name !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) {
+      throw new HttpError(400, 'invalid skill name')
+    }
+    const skills = await skillSnapshot(ctx)
+    if (!skills.skills.some((skill) => skill.name === name)) {
+      throw new HttpError(404, `skill not found: ${name}`)
+    }
     const result = setSkillNote(ctx, name, note)
-    return send(res, 200, { ...result, ...(await skillSnapshot(ctx)) })
+    return send(res, 200, { ...result, ...skills })
   }
   // 上一次/正在跑的更新任务。面板可能在中途被关掉，回来时靠这个续上进度。
   if (method === 'GET' && path === '/job') {
@@ -4907,10 +4964,15 @@ async function handle(ctx, req, res) {
     }
     try {
       const body = await readJsonBody(req)
-      const action = String(body.action ?? '')
-      const job = beginJob('extras', [String(body.name ?? '')])
+      const name = typeof body.name === 'string' ? body.name.trim() : ''
+      const action = typeof body.action === 'string' ? body.action.trim() : ''
+      if (name === '') throw new HttpError(400, 'name is required')
+      if (!['repull', 'pin', 'file-upgrade'].includes(action)) {
+        throw new HttpError(400, 'action must be repull, pin or file-upgrade')
+      }
+      const job = beginJob('extras', [name])
       try {
-        const result = await applyExtras(ctx, String(body.name ?? ''), action)
+        const result = await applyExtras(ctx, name, action)
         endJob(job, result)
         return send(res, 200, Object.assign({}, result, { jobId: job.id }))
       } catch (error) {

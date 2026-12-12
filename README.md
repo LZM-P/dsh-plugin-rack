@@ -174,6 +174,13 @@ GET  /api/dsh-plugin-rack/inspect     安装预检（?spec=，只查不装）
 GET  /api/dsh-plugin-rack/fileplan    ?name= 本地 file: 依赖会升到哪个版本
 GET  /api/dsh-plugin-rack/job         正在跑的装包任务，或上一次的结果（running / finishedAt / interrupted）+ 待装队列
 POST /api/dsh-plugin-rack/job         { action: 'cancel' } 取消正在跑的那一次
+GET  /api/dsh-plugin-rack/queue       排队中的更新
+POST /api/dsh-plugin-rack/queue/add   把包加入更新队列
+POST /api/dsh-plugin-rack/queue/clear 清空更新队列
+GET  /api/dsh-plugin-rack/skills      技能清单
+POST /api/dsh-plugin-rack/skills/toggle { name, enabled }
+POST /api/dsh-plugin-rack/skills/note   { name, note }
+POST /api/dsh-plugin-rack/bundle      { name, enabled } 切换 bundle 层
 GET  /api/dsh-plugin-rack/summary     只读精简行，给脚本和 agent 用
 POST /api/dsh-plugin-rack/plugin      { entryId, enabled?, auto? }
 POST /api/dsh-plugin-rack/bulk        { enabled, scope, save?, cancel? }
