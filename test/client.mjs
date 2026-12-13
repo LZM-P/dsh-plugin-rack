@@ -23,6 +23,9 @@ import {
   formatWait,
   queueWaitNote,
   skillRootTitle,
+  updateRowStatus,
+  problemKind,
+  problemLabelKey,
 } from '../src/client/view.js'
 import { CSS } from '../src/client/style.js'
 
@@ -212,7 +215,11 @@ check(CSS.includes('.pd-tag-warn'), 'the switched-off tag reuses the warn tag st
 
 // ── the banner names the phase the host is in ───────────────────────────────
 {
-  eq(jobPhaseKey('start'), 'jobPhaseWait', 'waiting for idle sessions is named')
+  // 'start' covers the registry phase, not the idle wait: saying "waiting for
+  // sessions to go idle" while the host is asking npm was a lie the user could
+  // see for tens of seconds.
+  eq(jobPhaseKey('start'), 'jobPhaseCheck', 'asking the registry is named as such')
+  eq(jobPhaseKey('wait'), 'jobPhaseWait', 'waiting for idle sessions has its own phase')
   eq(jobPhaseKey('download'), 'jobPhaseDownload', 'downloading is named')
   eq(jobPhaseKey('install'), 'jobPhaseInstall', 'installing is named')
   eq(jobPhaseKey('rollback'), 'jobRollingBack', 'a rollback keeps its warning wording')
@@ -390,6 +397,101 @@ check(CSS.includes('.pd-tag-warn'), 'the switched-off tag reuses the warn tag st
 }
 
 // ── the generated file is in sync with its parts ─────────────────────────────
+// ── the update page never calls an unchecked or failed row "已是最新" ─────────
+{
+  eq(updateRowStatus(null, null).kind, 'unchecked', 'a row with no check result is unchecked, not current')
+  eq(updateRowStatus({ error: 'registry answered 500', current: '1.0.0' }, null).kind, 'error', 'a failed registry read is an error')
+  eq(updateRowStatus({ error: 'boom', current: '1.0.0' }, null).error, 'boom', 'the failure text reaches the row')
+  eq(
+    updateRowStatus({ hasUpdate: true, current: '1.0.0', latest: '1.1.0', error: null }, null).kind,
+    'update',
+    'a real newer release is an update',
+  )
+  eq(
+    updateRowStatus({ hasUpdate: false, outOfRange: true, current: '1.0.0', latest: '2.0.0', spec: '^1.0.0' }, null).kind,
+    'outOfRange',
+    'a newer release outside the declared range is not "已是最新"',
+  )
+  eq(
+    updateRowStatus({ hasUpdate: false, outOfRange: false, current: '1.0.0', latest: '1.0.0', error: null }, null).kind,
+    'current',
+    'only a successful check with nothing newer is current',
+  )
+  eq(
+    updateRowStatus({ hasUpdate: false, outOfRange: false, current: '1.0.0', latest: '1.0.0', error: null }, null).current,
+    '1.0.0',
+    'a current row still names its version',
+  )
+  eq(updateRowStatus(null, { hasUpdate: true, current: '1.0.0', latest: '2.0.0', source: 'github' }).kind, 'update', 'the extra channel can make a row updatable')
+  eq(updateRowStatus(null, { hasUpdate: true, current: '1.0.0', latest: '2.0.0', source: 'github' }).source, 'github', 'the extra channel names its source')
+  eq(updateRowStatus({ error: 'boom' }, { hasUpdate: true, current: '1', latest: '2' }).kind, 'error', 'a failed npm check is not hidden by an extra update')
+  // github rows carry head.sha, file rows latestRelease, tarball rows npmLatest.
+  eq(
+    updateRowStatus(null, { kind: 'github', hasUpdate: true, current: '1.0.0', installedCommit: 'aaa', head: { sha: 'bbbbbbb' } }).kind,
+    'update',
+    'a github row with a new head is an update',
+  )
+  eq(
+    updateRowStatus(null, { kind: 'github', hasUpdate: true, current: '1.0.0', installedCommit: 'aaa', head: { sha: 'bbbbbbb' } }).latest,
+    'bbbbbbb',
+    'the github target names the short commit',
+  )
+  eq(
+    updateRowStatus(null, { kind: 'file', hasUpdate: true, current: '1.0.0', latestRelease: { version: '2.0.0' } }).latest,
+    '2.0.0',
+    'a file row takes its target from the release version',
+  )
+  eq(
+    updateRowStatus(null, { kind: 'tarball', hasUpdate: true, current: '1.0.0', npmLatest: '1.5.0' }).latest,
+    '1.5.0',
+    'a tarball row takes its target from npmLatest',
+  )
+  eq(
+    updateRowStatus(null, { kind: 'github', hasUpdate: false, current: '1.0.0', installedCommit: null, head: { sha: 'bbbbbbb' } }).kind,
+    'noUpstream',
+    'a github row whose local pin is unreadable cannot be called current',
+  )
+  // The exact lie the user complained about: a link row was never compared.
+  eq(updateRowStatus(null, { kind: 'link', current: '0.5.7' }).kind, 'noUpstream', 'a linked package has nothing to compare and is not "已是最新"')
+  eq(updateRowStatus(null, { kind: 'other', current: '0.5.7' }).kind, 'noUpstream', 'an unclassified install has nothing to compare either')
+  eq(updateRowStatus({ hasUpdate: false, current: '1.0.0', latest: '1.0.0', error: null }, null).kind, 'current', 'a real equal comparison is still current')
+  eq(updateRowStatus(null, { kind: 'github', hasUpdate: false, current: '1.0.0', installedCommit: 'aaa', head: { sha: 'aaa' } }).kind, 'current', 'a github row on the same commit is current')
+}
+
+// ── problems are rows too: an incompatible bundle must be findable ────────────
+{
+  eq(problemKind({ phase: 'failed' }), 'failed', 'a failed fiber is a problem')
+  eq(problemKind({ problem: 'incompatible' }), 'incompatible', 'an incompatible bundle is a problem')
+  eq(problemKind({ problem: 'missing' }), 'missing', 'a missing package is a problem')
+  eq(problemKind({ phase: 'active', problem: null }), null, 'a healthy row has no problem')
+  eq(problemKind({}), null, 'an empty row has no problem')
+  eq(problemLabelKey('incompatible'), 'problemIncompatible', 'incompatibility has its own label')
+  eq(problemLabelKey('failed'), 'problemFailed', 'a load failure has its own label')
+  eq(problemLabelKey('missing'), 'problemMissing', 'a missing package has its own label')
+  eq(problemLabelKey('something-else'), 'problemError', 'an unknown problem falls back to a generic label')
+  eq(problemLabelKey(null), null, 'no problem means no label')
+  const panel = readFileSync(join('src', 'client', 'panel.js'), 'utf8')
+  check(panel.includes("problemKind(row) !== null"), 'the 问题 tab is driven by the problem classifier')
+  check(panel.includes('data.rows.filter'), 'the problem count is computed from real rows, not a missing summary')
+  eq(DICT.zh.tabFailed, '问题', 'the tab is named 问题, not only 异常')
+  check(DICT.zh.updateUnchecked.length > 0 && DICT.en.updateUnchecked.length > 0, 'the unchecked state is translated')
+  check(DICT.zh.updateCheckFailed.length > 0 && DICT.en.updateCheckFailed.length > 0, 'the failed-check state is translated')
+}
+
+// ── the banner names the real stage and a pending restart ─────────────────────
+{
+  eq(jobPhaseKey('resolve'), 'jobPhaseResolve', 'the resolve/download stage has a label')
+  eq(jobPhaseKey('swap'), 'jobPhaseSwap', 'the hot-swap stage has a label')
+  eq(jobPhaseKey('start'), 'jobPhaseCheck', 'the registry phase no longer claims to be waiting for idle sessions')
+  const panel = readFileSync(join('src', 'client', 'panel.js'), 'utf8')
+  check(panel.includes('restartPending'), 'the panel renders the restart-pending notice')
+  check(DICT.zh.restartPending.indexOf('重启') >= 0, 'the Chinese notice says a restart is needed')
+  // Sentence-initial "Restart" is capitalised; match case-insensitively.
+  check(DICT.en.restartPending.toLowerCase().indexOf('restart') >= 0, 'the English notice says a restart is needed')
+  check(DICT.zh.updateNoUpstream.length > 0 && DICT.en.updateNoUpstream.length > 0, 'the no-upstream state is translated')
+  check(DICT.zh.jobPhaseCheck.length > 0 && DICT.en.jobPhaseCheck.length > 0, 'the check stage is translated')
+}
+
 const build = spawnSync(process.execPath, ['scripts/build-client.mjs', '--check'], { encoding: 'utf8' })
 eq(build.status, 0, 'client.js matches src/client/*.js (run node scripts/build-client.mjs)')
 

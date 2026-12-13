@@ -533,13 +533,27 @@ console.log('a switched-off bundle is still listed')
 {
   const body = extract('offlineBundles')
   // The function reads SELF_NAMES from the module scope, so it is injected
-  // here instead of being pulled in with the source slice.
-  const offlineBundles = new Function('SELF_NAMES', 'return (async ' + body + ')')(['dsh-plugin-rack'])
+  // here instead of being pulled in with the source slice. bundleProblem is the
+  // pure classifier it now consults for "enabled but not composable" bundles.
+  const offlineBundles = new Function(
+    'SELF_NAMES',
+    'bundleProblem',
+    'missingProblem',
+    'return (async ' + body + ')',
+  )(['dsh-plugin-rack'], load('bundleProblem'), load('missingProblem'))
   const manager = {
     async listBundles() {
       return [
         { name: 'dsh-kept', installed: true, enabled: true, availability: 'profile' },
         { name: 'dsh-off', installed: true, enabled: false, availability: 'profile', version: '1.2.3' },
+        {
+          name: 'dsh-incompatible',
+          installed: true,
+          enabled: true,
+          availability: 'profile',
+          version: '0.5.7',
+          error: { code: 'incompatible-version' },
+        },
         { name: 'dsh-plugin-rack', installed: true, enabled: false, availability: 'profile' },
         { name: 'dsh-base', installed: true, enabled: false, availability: 'profile' },
         { name: 'dsh-never', installed: false, enabled: false, availability: 'missing' },
@@ -547,7 +561,12 @@ console.log('a switched-off bundle is still listed')
     },
   }
   const rows = await offlineBundles({ pluginManager: manager })
-  check('a switched-off bundle stays visible', rows.map((row) => row.name).join() === 'dsh-off')
+  check('a switched-off bundle stays visible', rows.some((row) => row.name === 'dsh-off'))
+  check(
+    'an enabled but incompatible bundle is listed too, still enabled',
+    rows.some((row) => row.name === 'dsh-incompatible' && row.enabled === true),
+    JSON.stringify(rows.map((row) => [row.name, row.enabled])),
+  )
   check('an enabled bundle is not duplicated', !rows.some((row) => row.name === 'dsh-kept'))
   check('the panel never lists itself in that block', !rows.some((row) => row.name === 'dsh-plugin-rack'))
   check('the profile roots cannot be switched off from here', !rows.some((row) => row.name === 'dsh-base'))
@@ -625,6 +644,76 @@ console.log('a switched-off Windows proxy is not a route')
   check('nothing to do reports no change', held.changed === false)
   const legacy = catchUpRoster({ seeded: true, auto: ['a'] }, ['a', 'b'])
   check('an old state file without removed defaults to all', legacy.auto.join(',') === 'a,b', legacy.auto.join(','))
+}
+
+console.log('an enabled but incompatible bundle is still a row')
+{
+  // dsh-ops 0.5.7 on DSH 0.3.0-rc.1: installed and enabled, yet the loader
+  // composes nothing, so listPlugins() has no entry. If readRows only learns
+  // from listPlugins the package vanishes from the panel and cannot even be
+  // found by searching its own name.
+  const bundleProblem = load('bundleProblem')
+  check('no error means no problem', bundleProblem(null) === null)
+  check('an undefined error means no problem', bundleProblem(undefined) === null)
+  check('incompatible-version is its own kind', bundleProblem({ code: 'incompatible-version' }) === 'incompatible')
+  check('any other bundle error is a generic problem', bundleProblem({ code: 'load-failed' }) === 'error')
+
+  const bundleDiagnostic = load('bundleDiagnostic')
+  const error = {
+    code: 'incompatible-version',
+    incompatible: [
+      {
+        name: 'dsh-ops',
+        version: '0.5.7',
+        runtimeVersion: '0.3.0-rc.1',
+        requirements: { 'engines.dsh': '>=0.2.2-rc.1 <0.2.3-0 || 0.2.3-alpha.2' },
+      },
+    ],
+  }
+  const text = bundleDiagnostic(error)
+  check('the diagnostic names the running host', typeof text === 'string' && text.includes('0.3.0-rc.1'), text)
+  check('the diagnostic names the requirement', typeof text === 'string' && text.includes('engines.dsh'), text)
+  check(
+    'the diagnostic quotes the required range',
+    typeof text === 'string' && text.includes('>=0.2.2-rc.1 <0.2.3-0 || 0.2.3-alpha.2'),
+    text,
+  )
+  check('no error means no diagnostic', bundleDiagnostic(null) === null)
+
+  const missingProblem = load('missingProblem')
+  check('an installed bundle with no files is a problem', missingProblem({ installed: true, availability: 'missing' }) === 'missing')
+  check('an installed bundle on disk is not', missingProblem({ installed: true, availability: 'profile' }) === null)
+  check('a bundle that is not installed is not this problem', missingProblem({ installed: false, availability: 'missing' }) === null)
+  check('missing packages are no longer filtered out', !extract('offlineBundles').includes(".filter(bundle => bundle.availability !== 'missing')"))
+
+  const offline = extract('offlineBundles')
+  check('an enabled bundle with an error is not filtered out', offline.includes('bundle.error'))
+  const rowsBody = extract('readRows')
+  check('the synthesized row keeps its real enabled state', rowsBody.includes('enabled: bundle.enabled'))
+  // 行里的 problem 必须先判 missing，再回落到 bundleProblem：包体没了和版本
+  // 不兼容是两种不同的坏，合并成一种就分不清「重装」还是「升级/降级」。
+  check('the synthesized row classifies a missing package first', rowsBody.includes("bundle.missing === true ? 'missing'"))
+  check('the synthesized row falls back to the bundle error', rowsBody.includes('bundleProblem(bundle.error)'))
+  check('the synthesized row carries a diagnostic', rowsBody.includes('diagnostic:'))
+}
+
+console.log('an update that only landed on disk says so')
+{
+  const snap = extract('snapshot')
+  check('the state snapshot exposes the pending restart', snap.includes('restartPending'))
+  // BOOTED_AT is module scope in index.js; inject it the way SELF_NAMES is
+  // injected for offlineBundles.
+  const pending = new Function('BOOTED_AT', 'return (' + extract('restartPending') + ')')(Date.now())
+  check('nothing finished means nothing pending', restartPendingNothing(pending))
+  function restartPendingNothing(fn) {
+    return fn(null) === null && fn(undefined) === null
+  }
+  const job = { ok: true, restart: true, finishedAt: new Date().toISOString(), updated: [{ name: 'dsh-ops' }] }
+  const report = pending(job)
+  check('a job that needs a restart is reported', report !== null && report.names.join(',') === 'dsh-ops', JSON.stringify(report))
+  check('a swapped job is not pending', pending({ ok: true, restart: false, finishedAt: new Date().toISOString(), updated: [] }) === null)
+  check('a failed job is not pending', pending({ ok: false, restart: true, finishedAt: new Date().toISOString() }) === null)
+  check('an unfinished job is not pending', pending({ ok: true, restart: true, finishedAt: null }) === null)
 }
 
 if (failures.length > 0) {

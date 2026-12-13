@@ -110,6 +110,7 @@ window.__ModuleLoader__.load({
         dManageable: 'Toggleable',
         dReason: 'Read-only reason',
         dDiagnostic: 'Error',
+        dProblem: 'Problem',
         yes: 'yes',
         no: 'no',
         close: 'Close',
@@ -142,7 +143,7 @@ window.__ModuleLoader__.load({
         none: '—',
         tabPlugins: 'Installed',
         tabCore: 'Core',
-        tabFailed: 'Errors',
+        tabFailed: 'Problems',
         tabUpdates: 'Updates',
         checkUpdates: 'Check for updates',
         updateAll: 'Update all',
@@ -179,6 +180,17 @@ window.__ModuleLoader__.load({
         offlineHint: 'installed, but not composed — switching it on loads it again',
         jobPhaseDownload: 'downloading',
         jobPhaseInstall: 'installing',
+        jobPhaseResolve: 'resolving, downloading and writing files',
+        jobPhaseSwap: 'swapping in the new code',
+        updateUnchecked: 'not checked',
+        updateCheckFailed: 'check failed',
+        updateNoUpstream: 'nothing to compare',
+        jobPhaseCheck: 'asking the registry',
+        problemIncompatible: 'incompatible with this DSH',
+        problemFailed: 'load failed',
+        problemMissing: 'package files missing',
+        problemError: 'composition failed',
+        restartPending: 'Installed on disk, but the old code is still running. Restart DSH to activate: {names}',
         rowUpdating: 'updating',
         jobDone: 'Background update finished',
         jobNothing: 'Nothing needed updating',
@@ -303,6 +315,7 @@ window.__ModuleLoader__.load({
         dManageable: '可开关',
         dReason: '只读原因',
         dDiagnostic: '错误',
+        dProblem: '问题类型',
         yes: '是',
         no: '否',
         close: '关闭',
@@ -335,7 +348,7 @@ window.__ModuleLoader__.load({
         none: '—',
         tabPlugins: '已安装插件',
         tabCore: '核心组件',
-        tabFailed: '异常',
+        tabFailed: '问题',
         tabUpdates: '更新',
         checkUpdates: '检查更新',
         updateAll: '全部更新',
@@ -370,6 +383,17 @@ window.__ModuleLoader__.load({
         offlineHint: '已安装但没有装配；打开开关就会重新加载',
         jobPhaseDownload: '正在下载',
         jobPhaseInstall: '正在安装',
+        jobPhaseResolve: '解析、下载并写入文件',
+        jobPhaseSwap: '热替换新代码',
+        updateUnchecked: '未检查',
+        updateCheckFailed: '检查失败',
+        updateNoUpstream: '无从比较',
+        jobPhaseCheck: '正在查询版本',
+        problemIncompatible: '与当前 DSH 不兼容',
+        problemFailed: '加载失败',
+        problemMissing: '包文件缺失',
+        problemError: '装配失败',
+        restartPending: '已装进目录，但还在跑旧代码；重启 DSH 后生效：{names}',
         rowUpdating: '更新中',
         jobDone: '后台更新已完成',
         jobNothing: '没有需要更新的内容',
@@ -780,6 +804,107 @@ function updatePageState(updates, checking) {
 }
 
 /**
+ * 这一行是不是「有问题的插件」。
+ *
+ * 问题不只有 fiber 加载失败：宿主判定版本不兼容（dsh-ops 之于 DSH 0.3.0-rc.1）
+ * 的包 enabled:true 却一个条目都不装配，由后端合成行并标 problem；包目录被删
+ * 也一样。统一在这里判，问题页签、计数和行内标签才不会各说各话。
+ *
+ * @param {object} row
+ * @returns {'failed'|'incompatible'|'missing'|'error'|string|null}
+ */
+function problemKind(row) {
+  if (row === null || typeof row !== 'object') return null;
+  if (typeof row.problem === 'string' && row.problem !== '') return row.problem;
+  if (row.phase === 'failed') return 'failed';
+  return null;
+}
+
+/**
+ * 问题类型对应的文案 key。未知类型也要有个说法，不能渲染成空白标签。
+ *
+ * @param {string|null} kind
+ * @returns {string|null}
+ */
+function problemLabelKey(kind) {
+  if (kind === null || kind === undefined) return null;
+  if (kind === 'incompatible') return 'problemIncompatible';
+  if (kind === 'failed') return 'problemFailed';
+  if (kind === 'missing') return 'problemMissing';
+  return 'problemError';
+}
+
+/**
+ * 更新页一行右侧到底该写什么。
+ *
+ * 旧逻辑只有「有新版 / 已是最新」两种，于是没查过的行、registry 读失败的行、
+ * 新版超出声明范围的行全被写成「已是最新」——用户看到的就是一整列假话。
+ * 现在五种状态分开：unchecked（没查过）、error（检查失败，附原因）、
+ * outOfRange（有新版但不在声明范围）、update（可更新）、current（查过且真最新）。
+ *
+ * @param {object|null} info   /updates 里这一包的结果
+ * @param {object|null} extra  github / file / tarball 渠道里这一包的结果
+ * @returns {{kind: 'unchecked'|'error'|'outOfRange'|'update'|'current'|'noUpstream', current: string, latest: string, source: string, spec: string, error: string|null, kindOf: string}}
+ */
+function updateRowStatus(info, extra) {
+  const one = info !== null && info !== undefined && typeof info === 'object' ? info : null;
+  const two = extra !== null && extra !== undefined && typeof extra === 'object' ? extra : null;
+  const pick = (key) => {
+    if (one !== null && typeof one[key] === 'string' && one[key] !== '') return one[key];
+    if (two !== null && typeof two[key] === 'string' && two[key] !== '') return two[key];
+    return '';
+  };
+  // 非 npm 渠道各自用不同的字段报「目标版本」：github 报 head.sha，本地压缩包
+  // 报 latestRelease.version，压缩包地址报 npmLatest。以前只认 latest，于是
+  // 这三类行的按钮渲染成 `v1.2.3 → v`（箭头后面是空的）。
+  const targetOf = () => {
+    if (two === null) return '';
+    if (two.kind === 'github') {
+      const head = two.head;
+      if (head !== null && typeof head === 'object' && typeof head.sha === 'string' && head.sha !== '') {
+        return head.sha.slice(0, 7);
+      }
+      return '';
+    }
+    if (two.kind === 'file') {
+      const release = two.latestRelease;
+      if (release !== null && typeof release === 'object' && typeof release.version === 'string') return release.version;
+      return '';
+    }
+    if (typeof two.npmLatest === 'string' && two.npmLatest !== '') return two.npmLatest;
+    return '';
+  };
+  const current = pick('current');
+  const source = pick('source');
+  const spec = pick('spec');
+  // 安装方式（github / file / tarball / link…）：界面靠它决定显示什么来源标签。
+  const kindOf = two !== null && typeof two.kind === 'string' ? two.kind : one !== null && typeof one.kind === 'string' ? one.kind : '';
+  const latest = pick('latest') !== '' ? pick('latest') : targetOf();
+  const failure = one !== null && one.error ? one.error : two !== null && two.error ? two.error : null;
+  if (failure !== null && failure !== undefined && failure !== '') {
+    return { kind: 'error', error: String(failure), current, latest, source, spec, kindOf };
+  }
+  if ((one !== null && one.hasUpdate === true) || (two !== null && two.hasUpdate === true)) {
+    return { kind: 'update', error: null, current, latest, source, spec, kindOf };
+  }
+  if ((one !== null && one.outOfRange === true) || (two !== null && two.outOfRange === true)) {
+    return { kind: 'outOfRange', error: null, current, latest, source, spec, kindOf };
+  }
+  if (one === null && two === null) {
+    return { kind: 'unchecked', error: null, current: '', latest: '', source: '', spec: '', kindOf: '' };
+  }
+  // 走到这里就必须证明「确实比较过」。软链、认不出安装方式、以及 github 行
+  // 读不到本地 pin 的情况都没有可比对象——把它们写成「已是最新」正是用户
+  // 抱怨的那一整列假话。
+  const compared = one !== null ? (typeof one.latest === 'string' && one.latest !== '') : targetOf() !== '';
+  const pinned = two === null || two.kind !== 'github' || (typeof two.installedCommit === 'string' && two.installedCommit !== '');
+  if (!compared || !pinned) {
+    return { kind: 'noUpstream', error: null, current, latest, source, spec, kindOf };
+  }
+  return { kind: 'current', error: null, current, latest, source, spec, kindOf };
+}
+
+/**
  * How many entries across both channels can be updated right now.
  *
  * The 更新 tab badge used to read the npm answer alone (`updates.updates`) while
@@ -918,9 +1043,14 @@ function queueNames(queue) {
 }
 
 function jobPhaseKey(phase) {
-  if (phase === 'start') return 'jobPhaseWait';
+  // 'start' 覆盖 beginJob 之后、pnpm 之前的 registry 查询段；它以前映射到
+  // 「等待会话空闲」，于是查 npm 的那几十秒被说成在等会话，两个事实混成一个。
+  if (phase === 'start') return 'jobPhaseCheck';
+  if (phase === 'wait') return 'jobPhaseWait';
   if (phase === 'download') return 'jobPhaseDownload';
   if (phase === 'install') return 'jobPhaseInstall';
+  if (phase === 'resolve') return 'jobPhaseResolve';
+  if (phase === 'swap') return 'jobPhaseSwap';
   if (phase === 'rollback') return 'jobRollingBack';
   return null;
 }
@@ -1212,6 +1342,12 @@ function jobPhaseKey(phase) {
       '.pd-update-ver{flex:none;display:inline-flex;align-items:baseline;gap:6px;font-size:12px;line-height:18px;',
       'font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary);white-space:nowrap}',
       '.pd-update-ver-idle{color:var(--dsw-alias-label-tertiary);font-size:11px}',
+      '.pd-update-ver-bad{color:var(--dsw-alias-state-error-primary);font-size:11px}',
+      '.pd-update-ver-warn{color:var(--dsw-alias-state-warn-primary);font-size:11px}',
+      '.pd-update-ver-unchecked{color:var(--dsw-alias-state-idle-primary);font-size:11px;font-style:italic}',
+      '.pd-update-now{color:var(--dsw-alias-label-tertiary);font-size:11px}',
+      '.pd-update-row-bad{background:var(--dsw-alias-interactive-bg-hover-danger)}',
+      '.pd-jobbar-restart{background:var(--dsw-alias-interactive-bg-hover-danger)}',
       '.pd-update-from{color:var(--dsw-alias-label-tertiary)}',
       '.pd-update-arrow{color:var(--dsw-alias-border-l4)}',
       '.pd-update-to{font-weight:600;color:var(--dsw-alias-brand-primary)}',
@@ -2414,10 +2550,13 @@ function jobPhaseKey(phase) {
         };
         const byName = (a, b) => a.name.localeCompare(b.name);
 
-        // 核心组件与异常各自成页，主列表只放真正安装的插件。
-        const isPlugin = (row) => !row.official && row.phase !== 'failed';
-        const isCore = (row) => row.official && row.phase !== 'failed';
-        const isFailed = (row) => row.phase === 'failed';
+        // 核心组件与「问题」各自成页，主列表只放真正健康的插件。
+        // 判据是 problemKind：光看 phase==='failed' 会漏掉「版本不兼容、宿主
+        // 根本没装配」的包（dsh-ops 在网络那台机器上就是），它们会静静地留在
+        // 已安装列表里，或者干脆整行消失。
+        const isPlugin = (row) => !row.official && problemKind(row) === null;
+        const isCore = (row) => row.official && problemKind(row) === null;
+        const isFailed = (row) => problemKind(row) !== null;
 
         const pageRows = (key) =>
           key === 'updates'
@@ -2615,6 +2754,17 @@ function jobPhaseKey(phase) {
           } else if (row.phase === 'pending' || row.phase === 'loading') {
             tags.push(h('span', { key: 'loading', className: 'pd-tag pd-tag-warn' }, t('loading')));
           }
+          // 问题行不只在「问题」页里存在：主列表的行如果带着 problem（版本不
+          // 兼容、包文件缺失），开关旁边必须有一枚标签说明它为什么不工作。
+          if (row.problem) {
+            tags.push(
+              h(
+                'span',
+                { key: 'problem', className: 'pd-tag pd-tag-err', title: row.diagnostic || undefined },
+                t(problemLabelKey(row.problem)),
+              ),
+            );
+          }
           // The raw entry id (`include:genui`) is an internal handle, not
           // something a user needs in the list. Only a real diagnostic or a
           // short Chinese label is worth showing here.
@@ -2637,6 +2787,7 @@ function jobPhaseKey(phase) {
             [t('dOfficial'), row.official ? t('yes') : t('no')],
             [t('dManageable'), row.manageable ? t('yes') : t('no')],
           ];
+          if (row.problem) facts.push([t('dProblem'), t(problemLabelKey(row.problem))]);
           if (row.readOnlyReason) {
             facts.push([
               t('dReason'),
@@ -3167,20 +3318,24 @@ function jobPhaseKey(phase) {
           const busyNow = busyRow(row.name);
           const inRound = busyNow && roundRow(row.name);
           const info = updateBy.get(row.name) || null;
-          // info 存在只代表「查过这个包」，不代表它有新版。没有新版的行走
-          // 下面那个 else 分支，显示「已是最新」。
-          const fresh =
-            (info !== null && info.hasUpdate === true) || (extra !== null && extra.hasUpdate === true);
+          // 五种状态分开：没查过 / 检查失败 / 超出声明范围 / 可更新 / 真最新。
+          // 以前只有「有新版 / 已是最新」两种，没查过和读失败的行都被写成
+          // 「已是最新」，用户看到的就是一整列假话。
+          const status = updateRowStatus(info, extra);
+          const fresh = status.kind === 'update';
           const on = isWatched(row);
-          const spec = info !== null ? info.spec : null;
-          const kind = info !== null ? info.kind : null;
-          const from = info !== null ? info.source : extra !== null ? String(extra.source || '') : '';
-          const current = info !== null ? info.current : extra !== null ? String(extra.current || '') : '';
-          const latest = info !== null ? info.latest : extra !== null ? String(extra.latest || '') : '';
+          // spec / kind 也来自 extras 渠道：github、本地压缩包同样有 spec，
+          // 只看 info 会让这几类行丢掉来源标签。
+          const spec = status.spec !== '' ? status.spec : null;
+          const kind = status.kindOf !== '' ? status.kindOf : null;
+          const from = status.source;
+          const current = status.current;
+          const latest = status.latest;
           const cls =
             'pd-update-row' +
             (on ? ' pd-update-row-on' : ' pd-update-row-off') +
             (fresh ? ' pd-update-row-fresh' : '') +
+            (status.kind === 'error' ? ' pd-update-row-bad' : '') +
             (busyNow ? ' pd-update-row-busy' : '');
           return h(
             'label',
@@ -3208,10 +3363,17 @@ function jobPhaseKey(phase) {
               typeof row.description === 'string' && row.description !== '' && row.description !== row.name
                 ? h('span', { className: 'pd-update-sub', title: row.description }, row.description)
                 : null,
+              // 当前装的是哪一版：更新页以前只有包名，要判断「要不要升、升到哪」
+              // 还得回主列表找。这一行只在真的查过、有版本号时才出现。
+              // 有新版的行右边已经写了「v当前 → v目标」，这里再写一遍当前版本
+              // 就是同一行出现两次同一个数字。
+              status.current === '' || status.kind === 'update'
+                ? null
+                : h('span', { className: 'pd-update-now' }, 'v' + status.current),
             ),
             // 右半只有两种形态：有新版就报「从 → 到」（目标版本是重点），
             // 没有就一行淡字。没有中间状态，就不会出现 0.16.0 → 0.16.0。
-            fresh
+            status.kind === 'update'
               ? h(
                   'span',
                   { className: 'pd-update-ver' },
@@ -3220,7 +3382,28 @@ function jobPhaseKey(phase) {
                   h('span', { className: 'pd-update-to' }, 'v' + latest),
                   from === '' || from === 'npm' ? null : h('span', { className: 'pd-update-src' }, from),
                 )
-              : h('span', { className: 'pd-update-ver pd-update-ver-idle' }, t('upToDate')),
+              : status.kind === 'error'
+                ? h(
+                    'span',
+                    { className: 'pd-update-ver pd-update-ver-bad', title: status.error === null ? '' : String(status.error) },
+                    // 只说「检查失败」等于没说：用户点不开原因就看不出是网络、
+                    // 是源挂了、还是包被删了。截断一段原因直接写在行里。
+                    t('updateCheckFailed') +
+                      (status.error === null || status.error === ''
+                        ? ''
+                        : ' · ' + String(status.error).slice(0, 60)),
+                  )
+                : status.kind === 'outOfRange'
+                  ? h(
+                      'span',
+                      { className: 'pd-update-ver pd-update-ver-warn', title: t('updateOutOfRangeHint', { v: latest, spec }) },
+                      'v' + latest + ' · ' + t('updateOutOfRange'),
+                    )
+                  : status.kind === 'unchecked'
+                    ? h('span', { className: 'pd-update-ver pd-update-ver-unchecked' }, '— ' + t('updateUnchecked'))
+                    : status.kind === 'noUpstream'
+                      ? h('span', { className: 'pd-update-ver pd-update-ver-idle' }, t('updateNoUpstream'))
+                      : h('span', { className: 'pd-update-ver pd-update-ver-idle' }, t('upToDate')),
             busyNow
               ? h('span', {
                   className: 'pd-spin pd-update-busy' + (inRound ? ' pd-spin-live' : ''),
@@ -4062,6 +4245,9 @@ function jobPhaseKey(phase) {
                     null,
                     t('jobRunning', { n: String(Array.isArray(job.names) ? job.names.length : 0) }) +
                       (jobPhaseKey(job.phase) === null ? '' : ' · ' + t(jobPhaseKey(job.phase))) +
+                      (Array.isArray(job.installing) && job.installing.length > 0 && job.phase !== 'swap'
+                        ? ' · ' + job.installing.join(', ')
+                        : '') +
                       (typeof job.startedAt === 'string' && Number.isFinite(Date.parse(job.startedAt))
                         ? ' · ' + Math.max(0, Math.round((Date.now() - Date.parse(job.startedAt)) / 1000)) + 's'
                         : ''),
@@ -4085,7 +4271,29 @@ function jobPhaseKey(phase) {
                         queuedWait === '' ? null : ' · ' + queuedWait,
                       ),
                 )
-              : view === 'plugins' && queued.length > 0
+              : null,
+            // 重启提醒与排队条是两个独立事实：有排队条目在等、同时又有上一批
+            // 装了没热替换的包时，两条都该看得见。以前它们共用一个三元链，
+            // 重启条会把「清空队列 / 立即安装」整块挡掉。
+            view === 'plugins' && data !== null && data.restartPending
+                ? h(
+                    'div',
+                    { className: 'pd-jobbar pd-jobbar-restart' },
+                    // 热替换没做成时，新代码只在磁盘上。这条横幅一直挂着，直到
+                    // 真正重启一次——不靠用户记得那一次 toast。
+                    h(
+                      'span',
+                      null,
+                      t('restartPending', {
+                        names:
+                          Array.isArray(data.restartPending.names) && data.restartPending.names.length > 0
+                            ? data.restartPending.names.join(', ')
+                            : t('updateUnknown'),
+                      }),
+                    ),
+                  )
+                : null,
+            view === 'plugins' && job === null && queued.length > 0
                 ? h(
                     'div',
                     { className: 'pd-jobbar' },

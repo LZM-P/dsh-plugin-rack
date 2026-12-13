@@ -1177,10 +1177,13 @@
         };
         const byName = (a, b) => a.name.localeCompare(b.name);
 
-        // 核心组件与异常各自成页，主列表只放真正安装的插件。
-        const isPlugin = (row) => !row.official && row.phase !== 'failed';
-        const isCore = (row) => row.official && row.phase !== 'failed';
-        const isFailed = (row) => row.phase === 'failed';
+        // 核心组件与「问题」各自成页，主列表只放真正健康的插件。
+        // 判据是 problemKind：光看 phase==='failed' 会漏掉「版本不兼容、宿主
+        // 根本没装配」的包（dsh-ops 在网络那台机器上就是），它们会静静地留在
+        // 已安装列表里，或者干脆整行消失。
+        const isPlugin = (row) => !row.official && problemKind(row) === null;
+        const isCore = (row) => row.official && problemKind(row) === null;
+        const isFailed = (row) => problemKind(row) !== null;
 
         const pageRows = (key) =>
           key === 'updates'
@@ -1378,6 +1381,17 @@
           } else if (row.phase === 'pending' || row.phase === 'loading') {
             tags.push(h('span', { key: 'loading', className: 'pd-tag pd-tag-warn' }, t('loading')));
           }
+          // 问题行不只在「问题」页里存在：主列表的行如果带着 problem（版本不
+          // 兼容、包文件缺失），开关旁边必须有一枚标签说明它为什么不工作。
+          if (row.problem) {
+            tags.push(
+              h(
+                'span',
+                { key: 'problem', className: 'pd-tag pd-tag-err', title: row.diagnostic || undefined },
+                t(problemLabelKey(row.problem)),
+              ),
+            );
+          }
           // The raw entry id (`include:genui`) is an internal handle, not
           // something a user needs in the list. Only a real diagnostic or a
           // short Chinese label is worth showing here.
@@ -1400,6 +1414,7 @@
             [t('dOfficial'), row.official ? t('yes') : t('no')],
             [t('dManageable'), row.manageable ? t('yes') : t('no')],
           ];
+          if (row.problem) facts.push([t('dProblem'), t(problemLabelKey(row.problem))]);
           if (row.readOnlyReason) {
             facts.push([
               t('dReason'),
@@ -1930,20 +1945,24 @@
           const busyNow = busyRow(row.name);
           const inRound = busyNow && roundRow(row.name);
           const info = updateBy.get(row.name) || null;
-          // info 存在只代表「查过这个包」，不代表它有新版。没有新版的行走
-          // 下面那个 else 分支，显示「已是最新」。
-          const fresh =
-            (info !== null && info.hasUpdate === true) || (extra !== null && extra.hasUpdate === true);
+          // 五种状态分开：没查过 / 检查失败 / 超出声明范围 / 可更新 / 真最新。
+          // 以前只有「有新版 / 已是最新」两种，没查过和读失败的行都被写成
+          // 「已是最新」，用户看到的就是一整列假话。
+          const status = updateRowStatus(info, extra);
+          const fresh = status.kind === 'update';
           const on = isWatched(row);
-          const spec = info !== null ? info.spec : null;
-          const kind = info !== null ? info.kind : null;
-          const from = info !== null ? info.source : extra !== null ? String(extra.source || '') : '';
-          const current = info !== null ? info.current : extra !== null ? String(extra.current || '') : '';
-          const latest = info !== null ? info.latest : extra !== null ? String(extra.latest || '') : '';
+          // spec / kind 也来自 extras 渠道：github、本地压缩包同样有 spec，
+          // 只看 info 会让这几类行丢掉来源标签。
+          const spec = status.spec !== '' ? status.spec : null;
+          const kind = status.kindOf !== '' ? status.kindOf : null;
+          const from = status.source;
+          const current = status.current;
+          const latest = status.latest;
           const cls =
             'pd-update-row' +
             (on ? ' pd-update-row-on' : ' pd-update-row-off') +
             (fresh ? ' pd-update-row-fresh' : '') +
+            (status.kind === 'error' ? ' pd-update-row-bad' : '') +
             (busyNow ? ' pd-update-row-busy' : '');
           return h(
             'label',
@@ -1971,10 +1990,17 @@
               typeof row.description === 'string' && row.description !== '' && row.description !== row.name
                 ? h('span', { className: 'pd-update-sub', title: row.description }, row.description)
                 : null,
+              // 当前装的是哪一版：更新页以前只有包名，要判断「要不要升、升到哪」
+              // 还得回主列表找。这一行只在真的查过、有版本号时才出现。
+              // 有新版的行右边已经写了「v当前 → v目标」，这里再写一遍当前版本
+              // 就是同一行出现两次同一个数字。
+              status.current === '' || status.kind === 'update'
+                ? null
+                : h('span', { className: 'pd-update-now' }, 'v' + status.current),
             ),
             // 右半只有两种形态：有新版就报「从 → 到」（目标版本是重点），
             // 没有就一行淡字。没有中间状态，就不会出现 0.16.0 → 0.16.0。
-            fresh
+            status.kind === 'update'
               ? h(
                   'span',
                   { className: 'pd-update-ver' },
@@ -1983,7 +2009,28 @@
                   h('span', { className: 'pd-update-to' }, 'v' + latest),
                   from === '' || from === 'npm' ? null : h('span', { className: 'pd-update-src' }, from),
                 )
-              : h('span', { className: 'pd-update-ver pd-update-ver-idle' }, t('upToDate')),
+              : status.kind === 'error'
+                ? h(
+                    'span',
+                    { className: 'pd-update-ver pd-update-ver-bad', title: status.error === null ? '' : String(status.error) },
+                    // 只说「检查失败」等于没说：用户点不开原因就看不出是网络、
+                    // 是源挂了、还是包被删了。截断一段原因直接写在行里。
+                    t('updateCheckFailed') +
+                      (status.error === null || status.error === ''
+                        ? ''
+                        : ' · ' + String(status.error).slice(0, 60)),
+                  )
+                : status.kind === 'outOfRange'
+                  ? h(
+                      'span',
+                      { className: 'pd-update-ver pd-update-ver-warn', title: t('updateOutOfRangeHint', { v: latest, spec }) },
+                      'v' + latest + ' · ' + t('updateOutOfRange'),
+                    )
+                  : status.kind === 'unchecked'
+                    ? h('span', { className: 'pd-update-ver pd-update-ver-unchecked' }, '— ' + t('updateUnchecked'))
+                    : status.kind === 'noUpstream'
+                      ? h('span', { className: 'pd-update-ver pd-update-ver-idle' }, t('updateNoUpstream'))
+                      : h('span', { className: 'pd-update-ver pd-update-ver-idle' }, t('upToDate')),
             busyNow
               ? h('span', {
                   className: 'pd-spin pd-update-busy' + (inRound ? ' pd-spin-live' : ''),
@@ -2825,6 +2872,9 @@
                     null,
                     t('jobRunning', { n: String(Array.isArray(job.names) ? job.names.length : 0) }) +
                       (jobPhaseKey(job.phase) === null ? '' : ' · ' + t(jobPhaseKey(job.phase))) +
+                      (Array.isArray(job.installing) && job.installing.length > 0 && job.phase !== 'swap'
+                        ? ' · ' + job.installing.join(', ')
+                        : '') +
                       (typeof job.startedAt === 'string' && Number.isFinite(Date.parse(job.startedAt))
                         ? ' · ' + Math.max(0, Math.round((Date.now() - Date.parse(job.startedAt)) / 1000)) + 's'
                         : ''),
@@ -2848,7 +2898,29 @@
                         queuedWait === '' ? null : ' · ' + queuedWait,
                       ),
                 )
-              : view === 'plugins' && queued.length > 0
+              : null,
+            // 重启提醒与排队条是两个独立事实：有排队条目在等、同时又有上一批
+            // 装了没热替换的包时，两条都该看得见。以前它们共用一个三元链，
+            // 重启条会把「清空队列 / 立即安装」整块挡掉。
+            view === 'plugins' && data !== null && data.restartPending
+                ? h(
+                    'div',
+                    { className: 'pd-jobbar pd-jobbar-restart' },
+                    // 热替换没做成时，新代码只在磁盘上。这条横幅一直挂着，直到
+                    // 真正重启一次——不靠用户记得那一次 toast。
+                    h(
+                      'span',
+                      null,
+                      t('restartPending', {
+                        names:
+                          Array.isArray(data.restartPending.names) && data.restartPending.names.length > 0
+                            ? data.restartPending.names.join(', ')
+                            : t('updateUnknown'),
+                      }),
+                    ),
+                  )
+                : null,
+            view === 'plugins' && job === null && queued.length > 0
                 ? h(
                     'div',
                     { className: 'pd-jobbar' },

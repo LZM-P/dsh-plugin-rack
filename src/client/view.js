@@ -347,6 +347,107 @@ function updatePageState(updates, checking) {
 }
 
 /**
+ * 这一行是不是「有问题的插件」。
+ *
+ * 问题不只有 fiber 加载失败：宿主判定版本不兼容（dsh-ops 之于 DSH 0.3.0-rc.1）
+ * 的包 enabled:true 却一个条目都不装配，由后端合成行并标 problem；包目录被删
+ * 也一样。统一在这里判，问题页签、计数和行内标签才不会各说各话。
+ *
+ * @param {object} row
+ * @returns {'failed'|'incompatible'|'missing'|'error'|string|null}
+ */
+function problemKind(row) {
+  if (row === null || typeof row !== 'object') return null;
+  if (typeof row.problem === 'string' && row.problem !== '') return row.problem;
+  if (row.phase === 'failed') return 'failed';
+  return null;
+}
+
+/**
+ * 问题类型对应的文案 key。未知类型也要有个说法，不能渲染成空白标签。
+ *
+ * @param {string|null} kind
+ * @returns {string|null}
+ */
+function problemLabelKey(kind) {
+  if (kind === null || kind === undefined) return null;
+  if (kind === 'incompatible') return 'problemIncompatible';
+  if (kind === 'failed') return 'problemFailed';
+  if (kind === 'missing') return 'problemMissing';
+  return 'problemError';
+}
+
+/**
+ * 更新页一行右侧到底该写什么。
+ *
+ * 旧逻辑只有「有新版 / 已是最新」两种，于是没查过的行、registry 读失败的行、
+ * 新版超出声明范围的行全被写成「已是最新」——用户看到的就是一整列假话。
+ * 现在五种状态分开：unchecked（没查过）、error（检查失败，附原因）、
+ * outOfRange（有新版但不在声明范围）、update（可更新）、current（查过且真最新）。
+ *
+ * @param {object|null} info   /updates 里这一包的结果
+ * @param {object|null} extra  github / file / tarball 渠道里这一包的结果
+ * @returns {{kind: 'unchecked'|'error'|'outOfRange'|'update'|'current'|'noUpstream', current: string, latest: string, source: string, spec: string, error: string|null, kindOf: string}}
+ */
+function updateRowStatus(info, extra) {
+  const one = info !== null && info !== undefined && typeof info === 'object' ? info : null;
+  const two = extra !== null && extra !== undefined && typeof extra === 'object' ? extra : null;
+  const pick = (key) => {
+    if (one !== null && typeof one[key] === 'string' && one[key] !== '') return one[key];
+    if (two !== null && typeof two[key] === 'string' && two[key] !== '') return two[key];
+    return '';
+  };
+  // 非 npm 渠道各自用不同的字段报「目标版本」：github 报 head.sha，本地压缩包
+  // 报 latestRelease.version，压缩包地址报 npmLatest。以前只认 latest，于是
+  // 这三类行的按钮渲染成 `v1.2.3 → v`（箭头后面是空的）。
+  const targetOf = () => {
+    if (two === null) return '';
+    if (two.kind === 'github') {
+      const head = two.head;
+      if (head !== null && typeof head === 'object' && typeof head.sha === 'string' && head.sha !== '') {
+        return head.sha.slice(0, 7);
+      }
+      return '';
+    }
+    if (two.kind === 'file') {
+      const release = two.latestRelease;
+      if (release !== null && typeof release === 'object' && typeof release.version === 'string') return release.version;
+      return '';
+    }
+    if (typeof two.npmLatest === 'string' && two.npmLatest !== '') return two.npmLatest;
+    return '';
+  };
+  const current = pick('current');
+  const source = pick('source');
+  const spec = pick('spec');
+  // 安装方式（github / file / tarball / link…）：界面靠它决定显示什么来源标签。
+  const kindOf = two !== null && typeof two.kind === 'string' ? two.kind : one !== null && typeof one.kind === 'string' ? one.kind : '';
+  const latest = pick('latest') !== '' ? pick('latest') : targetOf();
+  const failure = one !== null && one.error ? one.error : two !== null && two.error ? two.error : null;
+  if (failure !== null && failure !== undefined && failure !== '') {
+    return { kind: 'error', error: String(failure), current, latest, source, spec, kindOf };
+  }
+  if ((one !== null && one.hasUpdate === true) || (two !== null && two.hasUpdate === true)) {
+    return { kind: 'update', error: null, current, latest, source, spec, kindOf };
+  }
+  if ((one !== null && one.outOfRange === true) || (two !== null && two.outOfRange === true)) {
+    return { kind: 'outOfRange', error: null, current, latest, source, spec, kindOf };
+  }
+  if (one === null && two === null) {
+    return { kind: 'unchecked', error: null, current: '', latest: '', source: '', spec: '', kindOf: '' };
+  }
+  // 走到这里就必须证明「确实比较过」。软链、认不出安装方式、以及 github 行
+  // 读不到本地 pin 的情况都没有可比对象——把它们写成「已是最新」正是用户
+  // 抱怨的那一整列假话。
+  const compared = one !== null ? (typeof one.latest === 'string' && one.latest !== '') : targetOf() !== '';
+  const pinned = two === null || two.kind !== 'github' || (typeof two.installedCommit === 'string' && two.installedCommit !== '');
+  if (!compared || !pinned) {
+    return { kind: 'noUpstream', error: null, current, latest, source, spec, kindOf };
+  }
+  return { kind: 'current', error: null, current, latest, source, spec, kindOf };
+}
+
+/**
  * How many entries across both channels can be updated right now.
  *
  * The 更新 tab badge used to read the npm answer alone (`updates.updates`) while
@@ -485,11 +586,16 @@ export function queueNames(queue) {
 }
 
 export function jobPhaseKey(phase) {
-  if (phase === 'start') return 'jobPhaseWait';
+  // 'start' 覆盖 beginJob 之后、pnpm 之前的 registry 查询段；它以前映射到
+  // 「等待会话空闲」，于是查 npm 的那几十秒被说成在等会话，两个事实混成一个。
+  if (phase === 'start') return 'jobPhaseCheck';
+  if (phase === 'wait') return 'jobPhaseWait';
   if (phase === 'download') return 'jobPhaseDownload';
   if (phase === 'install') return 'jobPhaseInstall';
+  if (phase === 'resolve') return 'jobPhaseResolve';
+  if (phase === 'swap') return 'jobPhaseSwap';
   if (phase === 'rollback') return 'jobRollingBack';
   return null;
 }
 
-export { DEFAULT_TIMEOUT_MS, SKILL_SCAN_TIMEOUT_MS, WRITE_TIMEOUT_MS, failureOutcome, sameEnabledMap, partitionTargets, mergeUpdateReport, renderUpdateReport, failureEntry, collectFailures, badgeOf, updatePageState }
+export { DEFAULT_TIMEOUT_MS, SKILL_SCAN_TIMEOUT_MS, WRITE_TIMEOUT_MS, failureOutcome, sameEnabledMap, partitionTargets, mergeUpdateReport, renderUpdateReport, failureEntry, collectFailures, badgeOf, updatePageState, updateRowStatus, problemKind, problemLabelKey }

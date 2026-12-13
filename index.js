@@ -1265,6 +1265,22 @@ function toRow(entry, base) {
   const patchId = typeof entry.patchId === 'string' ? entry.patchId : null
   const found = manifestFor(moduleName, base)
   const name = displayName(moduleName)
+  const official = moduleName.startsWith('@deepseek-ai/')
+  // 裸包名才谈得上「包目录在不在」：file:// 与 dsh-ops/remote 这类模块路径
+  // 没有可读的 node_modules/<name>/package.json 是正常的，不能误报成缺失。
+  const barePackage = /^(@[^/]+\/)?[^/]+$/.test(moduleName)
+  const problem =
+    entry.fiberPhase === 'failed'
+      ? 'failed'
+      : found === null && barePackage && patchId !== null && !official
+        ? 'missing'
+        : null
+  const diagnostic =
+    typeof entry.diagnostic === 'string'
+      ? entry.diagnostic
+      : problem === 'missing'
+        ? '读不到这个包的 package.json：目录可能被删掉或移动了'
+        : null
   return {
     entryId: String(entry.entryId),
     patchId,
@@ -1275,8 +1291,9 @@ function toRow(entry, base) {
     enabled: entry.enabled === true,
     phase: entry.fiberPhase === undefined ? null : entry.fiberPhase,
     readOnlyReason: typeof entry.readOnlyReason === 'string' ? entry.readOnlyReason : null,
-    diagnostic: typeof entry.diagnostic === 'string' ? entry.diagnostic : null,
-    official: moduleName.startsWith('@deepseek-ai/'),
+    diagnostic,
+    problem,
+    official,
     manageable: patchId !== null,
     self: isSelfRow(moduleName, patchId),
     composed: true,
@@ -1313,10 +1330,16 @@ async function readRows(ctx) {
       name: bundle.name,
       version: bundle.version,
       description: bundle.description,
-      enabled: false,
+      // 开关状态照实写：「开着但没装配」（版本不兼容）和「用户关掉了」是两种
+      // 完全不同的行。以前一律写 false，不兼容的包就被画成了「已关闭」。
+      enabled: bundle.enabled,
       phase: null,
       readOnlyReason: null,
-      diagnostic: null,
+      diagnostic:
+        bundle.missing === true
+          ? '装着这个包，但 node_modules 里找不到它：依赖表还在，包体已经没了'
+          : bundleDiagnostic(bundle.error),
+      problem: bundle.missing === true ? 'missing' : bundleProblem(bundle.error),
       official: bundle.official === true,
       manageable: true,
       self: false,
@@ -1324,6 +1347,59 @@ async function readRows(ctx) {
     })
   }
   return rows
+}
+
+/**
+ * 装上却装配不起来的包，属于哪一类问题。
+ *
+ * dsh-ops 0.5.7 在 DSH 0.3.0-rc.1 上就是典型：enabled:true、installed:true，
+ * 但宿主判定 engines.dsh 不满足，listPlugins() 里一个条目都没有。没有这一类，
+ * 面板会把它当成「没装」——搜索包名都搜不到。
+ */
+function bundleProblem(error) {
+  if (error === null || error === undefined || typeof error !== 'object') return null
+  if (error.code === 'incompatible-version') return 'incompatible'
+  return 'error'
+}
+
+/**
+ * 装了但磁盘上找不到包体的行，是另一类问题。
+ *
+ * `availability: 'missing'` 以前被 offlineBundles 直接过滤掉——那是最需要
+ * 说出口的一种坏：依赖写着、profile 里也列着，但 node_modules 里没有这个包。
+ * 用户遇到的表现是「这插件明明装了却不生效」，而面板上什么都没有。
+ */
+function missingProblem(bundle) {
+  return bundle !== null && typeof bundle === 'object' && bundle.installed === true && bundle.availability === 'missing'
+    ? 'missing'
+    : null
+}
+
+/** 把宿主的 bundle error 翻成人话：谁在什么宿主上不兼容、它要求什么。 */
+function bundleDiagnostic(error) {
+  if (error === null || error === undefined || typeof error !== 'object') return null
+  if (error.code === 'incompatible-version') {
+    const parts = []
+    const list = Array.isArray(error.incompatible) ? error.incompatible : []
+    for (const item of list) {
+      if (item === null || typeof item !== 'object') continue
+      const runtime = typeof item.runtimeVersion === 'string' ? item.runtimeVersion : null
+      const requirements =
+        item.requirements !== null && typeof item.requirements === 'object'
+          ? Object.entries(item.requirements).map(([key, value]) => `${key} ${String(value)}`)
+          : []
+      const text =
+        (typeof item.name === 'string' ? item.name : '这个包') +
+        (runtime === null ? ' 与当前宿主不兼容' : ` 与当前 DSH ${runtime} 不兼容`) +
+        (requirements.length === 0 ? '' : `（要求 ${requirements.join('；')}）`)
+      parts.push(text)
+    }
+    if (parts.length > 0) return parts.join('；')
+    return '与当前 DSH 版本不兼容，宿主没有装配它'
+  }
+  if (typeof error.message === 'string' && error.message !== '') return error.message
+  if (typeof error.code === 'string' && error.code !== '') return `宿主没有装配它：${error.code}`
+  return '宿主没有装配它'
 }
 
 /**
@@ -1399,7 +1475,31 @@ async function snapshot(ctx) {
     storage: storageMode,
     statePath: stateFile(),
     bulk: bulkSnapshot(),
+    restartPending: restartPending(readJob()),
   }
+}
+
+// 这次加载（或热替换）发生的时间。比它早的「需要重启」记录都属于上一段
+// 进程生命，重启之后不该再拿出来催用户重启第二次。
+const BOOTED_AT = Date.now()
+
+/**
+ * 「已经装进 node_modules、但还在跑旧代码」的持久化事实。
+ *
+ * 热替换没做成时 applyUpdates 把 restart:true 写进 job.json；面板如果只是
+ * 在任务结束那一刻弹一句 toast，用户关掉面板就再也看不到「要重启才生效」。
+ * 这里从 job.json 读回来，让横幅一直挂到真正重启为止。
+ */
+function restartPending(job) {
+  if (job === null || typeof job !== 'object') return null
+  if (job.ok !== true || job.restart !== true) return null
+  if (typeof job.finishedAt !== 'string') return null
+  const at = Date.parse(job.finishedAt)
+  if (!Number.isFinite(at) || at < BOOTED_AT) return null
+  const names = (Array.isArray(job.updated) ? job.updated : [])
+    .map(item => (typeof item === 'string' ? item : item !== null && typeof item === 'object' && typeof item.name === 'string' ? item.name : null))
+    .filter(name => name !== null)
+  return { at: job.finishedAt, names }
 }
 
 function describeResult(result) {
@@ -1488,8 +1588,14 @@ async function offlineBundles(ctx) {
   ])
   return (Array.isArray(listed) ? listed : [])
     .filter(bundle => bundle !== null && typeof bundle === 'object')
-    .filter(bundle => bundle.installed === true && bundle.enabled !== true)
-    .filter(bundle => bundle.availability !== 'missing')
+    // 「没装上界面」有两种：用户关掉了（enabled:false），以及开着却装配失败
+    // （版本不兼容等，enabled:true 但带 error）。后者以前被这个过滤条件丢掉，
+    // 于是 dsh-ops 这样的包在面板里整行消失、连名字都搜不到。
+    .filter(
+      bundle =>
+        bundle.installed === true &&
+        (bundle.enabled !== true || bundleProblem(bundle.error) !== null || missingProblem(bundle) !== null),
+    )
     .filter(bundle => !roots.has(bundle.name))
     .map(bundle => ({
       name: String(bundle.name),
@@ -1503,6 +1609,9 @@ async function offlineBundles(ctx) {
           : null,
       rows: Array.isArray(bundle.rows) ? bundle.rows.length : 0,
       readOnlyReason: typeof bundle.readOnlyReason === 'string' ? bundle.readOnlyReason : null,
+      enabled: bundle.enabled === true,
+      error: bundle.error === undefined ? null : bundle.error,
+      missing: missingProblem(bundle) !== null,
     }))
 }
 async function actPlugin(ctx, body) {
@@ -3030,7 +3139,9 @@ async function applyUpdates(ctx, names, pinned = null, job = null, options = nul
     throw new Error('cancelled by the user')
   }
 
-  activeJobStage = 'install'
+  // pnpm add 一次跑完「解析 → 下载 → 链接」，界面上就叫它解析安装阶段；
+  // 后面的热替换是另一个阶段，不再共用同一个「正在安装」。
+  activeJobStage = 'resolve'
   // 分轮安装：一轮失败不等于全部失败。peel-off 的规则都在 installWithFallback 里，
   // 这里只负责把 pnpm 的那一次运行接上，并把结果整理成 job 能汇报的形状。
   const installBatch = (batch, timeoutMs) =>
@@ -3144,6 +3255,7 @@ async function applyUpdates(ctx, names, pinned = null, job = null, options = nul
   try {
     const releaseSwap = await holdAgents(ctx)
     try {
+      activeJobStage = 'swap'
       swap = await hotSwapUpdated(ctx)
     } finally {
       releaseSwap()
