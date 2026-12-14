@@ -1476,12 +1476,21 @@ async function snapshot(ctx) {
     statePath: stateFile(),
     bulk: bulkSnapshot(),
     restartPending: restartPending(readJob()),
+    // 这个宿主进程是什么时候起的：客户端靠它判断一条「需要重启」的记录
+    // 是不是已经过期（重启之后就没人再该被提醒）。
+    bootedAt: new Date(BOOTED_AT).toISOString(),
   }
 }
 
-// 这次加载（或热替换）发生的时间。比它早的「需要重启」记录都属于上一段
-// 进程生命，重启之后不该再拿出来催用户重启第二次。
-const BOOTED_AT = Date.now()
+/**
+ * 本宿主进程的启动时刻。
+ *
+ * 不能用模块加载的 Date.now()：插件是 link 安装的，热替换会重新求值这个模块，
+ * 那时算出来的「启动时间」比真正的进程启动晚得多，于是重启前留下的 job 记录
+ * 会被当成「重启之后」的事件，横幅就永远消不掉。
+ * `process.uptime()` 才是进程自己的时钟。
+ */
+const BOOTED_AT = Date.now() - Math.round(process.uptime() * 1000)
 
 /**
  * 「已经装进 node_modules、但还在跑旧代码」的持久化事实。
@@ -3249,19 +3258,19 @@ async function applyUpdates(ctx, names, pinned = null, job = null, options = nul
   }
 
   cache.clear()
-  // Swap the new code in now instead of asking for a restart. A fresh hold keeps
-  // a session from starting while entries are being stopped and restarted.
-  let swap = { ok: false, reason: 'no idle moment to swap code' }
+  // Swap the new code in now instead of asking for a restart.
+  //
+  // 这里**不再**去抢 agents 维护门。以前抢第二次，而更新几乎总是从某一轮
+  // 会话里点出来的：那一轮正占着维护边界，第二次抢门必然抛错，swap 于是
+  // 永远停在「no idle moment to swap code」——用户每次更新都被要求重启，
+  // 而重启又只是把同一件事重做一遍。install 段已经在门里跑完并释放了；
+  // 换码需要的是 HMR 自己的独占事务（runReload），它会自己排队。
+  let swap = { ok: false, reason: 'host HMR service is unavailable' }
   try {
-    const releaseSwap = await holdAgents(ctx)
-    try {
-      activeJobStage = 'swap'
-      swap = await hotSwapUpdated(ctx)
-    } finally {
-      releaseSwap()
-    }
-  } catch {
-    // A busy agent leaves the restart advice in place.
+    activeJobStage = 'swap'
+    swap = await hotSwapUpdated(ctx)
+  } catch (error) {
+    swap = { ok: false, reason: error instanceof Error ? error.message : String(error) }
   }
   const log = writeUpdateLog(
     `OK ${installed.length} package(s)${failures.length === 0 ? '' : `, ${failures.length} failed`}`,

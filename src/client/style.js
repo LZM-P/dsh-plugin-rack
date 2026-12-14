@@ -137,6 +137,7 @@
       // 失败行整行染一层薄红，不用展开就能看见。
       '.pd-row-failed{background:var(--dsw-alias-state-error-tertiary, rgba(220,60,60,.06))}',
       '.pd-row-failed:hover{background:var(--dsw-alias-interactive-bg-hover-danger)}',
+      '.pd-row-problem{background:var(--dsw-alias-interactive-bg-hover-danger)}',
       // 失败 tag 跟在名字后面，比详情里的字段更早进入视野。
       '.pd-tag-fail{font-size:10px;line-height:16px;padding:0 6px;border-radius:6px;white-space:nowrap;',
       'border:1px solid transparent;background:var(--dsw-alias-state-error-tertiary, rgba(220,60,60,.12));',

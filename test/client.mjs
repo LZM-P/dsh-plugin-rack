@@ -248,9 +248,11 @@ check(CSS.includes('.pd-tag-warn'), 'the switched-off tag reuses the warn tag st
   check(!panel.includes('pd-update-meta'), 'no empty meta tag is rendered next to the name')
   check(panel.includes('const isWatched = (row)'), 'watching a plugin for updates is not the same as 自动')
   check(panel.includes("entryId: row.entryId, update }"), 'the update roster is written through its own field')
-  check(panel.includes('row.manageable && row.self !== true && isWatched(row) && updateOf.has(row.name)'), 'only ticked rows with a newer version are candidates')
+  // 判据必须和行上标签同源：updateRowStatus 说 update 才算，不是「查过就算」。
+  check(panel.includes("kind === 'update'"), 'only ticked rows that can actually be installed are candidates')
   check(panel.includes('onChange: () => setWatched(row, !on)'), 'the update-page checkbox writes the update roster, not the auto one')
-  check(panel.includes('updateOf.has(row.name) && isWatched(row)'), 'the group one-click button ignores unticked rows')
+  // 就地一键更新必须同时满足两件事：勾选过，且真的能装（kind === 'update'）。
+  check(panel.includes('isWatched(row) &&'), 'the group one-click button ignores unticked rows')
   check(!panel.includes('setPicked'), 'no separate transient selection any more')
   check(panel.includes("t('upToDate')"), 'a row with nothing to install says so')
   check(panel.includes('row.self !== true && isPlugin(row)'), 'the update page lists installed plugins, not core packages')
@@ -473,7 +475,8 @@ check(CSS.includes('.pd-tag-warn'), 'the switched-off tag reuses the warn tag st
   const panel = readFileSync(join('src', 'client', 'panel.js'), 'utf8')
   check(panel.includes("problemKind(row) !== null"), 'the 问题 tab is driven by the problem classifier')
   check(panel.includes('data.rows.filter'), 'the problem count is computed from real rows, not a missing summary')
-  eq(DICT.zh.tabFailed, '问题', 'the tab is named 问题, not only 异常')
+  // 用户明确要求用「异常」：这个页收集的是真的出错的行，不是泛泛的「问题」。
+  eq(DICT.zh.tabFailed, '异常', 'the tab keeps the name 异常')
   check(DICT.zh.updateUnchecked.length > 0 && DICT.en.updateUnchecked.length > 0, 'the unchecked state is translated')
   check(DICT.zh.updateCheckFailed.length > 0 && DICT.en.updateCheckFailed.length > 0, 'the failed-check state is translated')
 }
@@ -490,6 +493,48 @@ check(CSS.includes('.pd-tag-warn'), 'the switched-off tag reuses the warn tag st
   check(DICT.en.restartPending.toLowerCase().indexOf('restart') >= 0, 'the English notice says a restart is needed')
   check(DICT.zh.updateNoUpstream.length > 0 && DICT.en.updateNoUpstream.length > 0, 'the no-upstream state is translated')
   check(DICT.zh.jobPhaseCheck.length > 0 && DICT.en.jobPhaseCheck.length > 0, 'the check stage is translated')
+}
+
+// ── 已安装列表收所有装上的行；问题只是标记，不是隐藏 ────────────────────────
+{
+  const panel = readFileSync(join('src', 'client', 'panel.js'), 'utf8')
+  // 用户的原话：「这里既然是已安装插件，那不管是什么情况的插件应该都能看到。
+  // 有问题就在后面加上标签或者整条变颜色」。问题行不是「未安装」。
+  check(!/const isPlugin = \(row\) => [^;]*problemKind\(row\) === null/.test(panel), 'the installed page does not hide rows that have a problem')
+  check(!/const isCore = \(row\) => [^;]*problemKind\(row\) === null/.test(panel), 'the core page does not hide them either')
+  check(panel.includes('pd-row-problem'), 'a problem row is marked on the row itself')
+  eq(DICT.zh.tabFailed, '异常', 'the tab keeps the name the user asked for')
+  eq(DICT.en.tabFailed, 'Errors', 'the English tab matches')
+  // 「已关闭」必须只由真正的 enabled===false 决定，不能由 composed===false 推断：
+  // 版本不兼容的包 composed 是 false，但它的开关是开着的，两个标签互相打架。
+  check(!/row\.composed === false\) tags\.push\([^)]*offlineTag/.test(panel), 'a composed:false row is not labelled switched off')
+  check(panel.includes('row.enabled === false'), 'the switched-off tag follows the real switch state')
+}
+
+// ── 「全部更新」只数真正能更新的行 ──────────────────────────────────────────
+{
+  // 有新版但超出声明范围的行（outOfRange）不能算进一键更新：点了它也不会升，
+  // 按钮数字还会比实际能装的多——用户看到「全部更新 (1)」但列表里一行都没有
+  // 「可更新」，就是这个 bug 的另一面。
+  const panel = readFileSync(join('src', 'client', 'panel.js'), 'utf8')
+  // 候选集的构建段不能再靠 updateOf.has（「查过」）判可更新。
+  const start = panel.indexOf('const updateCandidates = (() => {')
+  const body = start === -1 ? '' : panel.slice(start, panel.indexOf('})();', start))
+  check(start !== -1, 'the update candidates block exists')
+  // 只查代码行：注释里提到 updateOf.has 是在解释它为什么被换掉。
+  const code = body
+    .split('\n')
+    .filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))
+    .join('\n')
+  check(!code.includes('updateOf.has('), 'the update page button counts only rows that can actually be installed')
+  // 主列表的「就地一键更新」是另一个入口，同一个坑：它以前也只查 updateOf.has。
+  const here = panel.indexOf('const updatableHere = current.rows')
+  const hereBody = here === -1 ? '' : panel.slice(here, panel.indexOf('.map((row) => row.name);', here))
+  check(here !== -1, 'the in-page update button exists')
+  check(
+    !hereBody.includes('updateOf.has(') && hereBody.includes("kind === 'update'"),
+    'the in-page update button counts only rows that can actually be installed',
+  )
 }
 
 const build = spawnSync(process.execPath, ['scripts/build-client.mjs', '--check'], { encoding: 'utf8' })

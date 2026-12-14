@@ -1177,12 +1177,11 @@
         };
         const byName = (a, b) => a.name.localeCompare(b.name);
 
-        // 核心组件与「问题」各自成页，主列表只放真正健康的插件。
-        // 判据是 problemKind：光看 phase==='failed' 会漏掉「版本不兼容、宿主
-        // 根本没装配」的包（dsh-ops 在网络那台机器上就是），它们会静静地留在
-        // 已安装列表里，或者干脆整行消失。
-        const isPlugin = (row) => !row.official && problemKind(row) === null;
-        const isCore = (row) => row.official && problemKind(row) === null;
+        // 已安装 = 装上了，不论它现在能不能跑。把有问题的行从主列表藏起来，
+        // 等于让用户以为它没装：dsh-ops 就是这么「搜不到」的。问题用行内标签
+        // 和整行标色表达，行本身留在原地。
+        const isPlugin = (row) => !row.official;
+        const isCore = (row) => row.official;
         const isFailed = (row) => problemKind(row) !== null;
 
         const pageRows = (key) =>
@@ -1364,7 +1363,12 @@
           const desc = row.description || (pkg === null ? null : pkg.description);
           const tags = [];
           if (row.self) tags.push(h('span', { key: 'self', className: 'pd-tag' }, t('selfTag')));
-          if (row.composed === false) tags.push(h('span', { key: 'offline', className: 'pd-tag pd-tag-warn' }, t('offlineTag')));
+          // 「已关闭」只看开关本身。以前用 composed === false 推断，而版本不
+          // 兼容的包 composed 也是 false、开关却是开着的，同一行于是同时写着
+          // 「已关闭」和一个绿色的开——用户一眼就看出这是错的。
+          if (row.enabled === false) {
+            tags.push(h('span', { key: 'offline', className: 'pd-tag pd-tag-warn' }, t('offlineTag')));
+          }
           if (locked) {
             tags.push(
               h(
@@ -1454,7 +1458,12 @@
               'div',
               {
                 className:
-                  'pd-row' + (isOpen ? ' pd-row-open' : '') + (row.phase === 'failed' ? ' pd-row-failed' : ''),
+                  'pd-row' +
+                  (isOpen ? ' pd-row-open' : '') +
+                  // 有问题的行整条标色：一眼扫过去就能看出哪几个不工作，
+                  // 不必逐个读标签。fiber 失败原本就是这么标的，现在
+                  // 版本不兼容、包体缺失也走同一条路。
+                  (problemKind(row) !== null ? ' pd-row-failed pd-row-problem' : ''),
                 onClick: () => {
                   openDetail(row);
                 },
@@ -1781,11 +1790,17 @@
           const autoInScope = current.rows.filter(
             (row) => row.manageable && isAuto(row) && !row.self,
           ).length;
-          // 这一页里当前可以更新的包。updateOf 已经按「有新版且落在版本范围内」
-          // 组装好了，这里只做一次筛选，不重复判断范围。和一键开关一样，只有
-          // 自动名单里的行才算数——手动行必须留给用户自己点。
+          // 这一页里当前真正能装的包。判据必须和行上的标签同源：updateOf.has()
+          // 只说明「查过这个包」，outOfRange（有新版但超出声明范围）和检查失败
+          // 的行也在里面，点了必然装不上。和行内按钮一样，只有勾选过的才算——
+          // 手动行必须留给用户自己点。
           const updatableHere = current.rows
-            .filter((row) => row.manageable && updateOf.has(row.name) && isWatched(row))
+            .filter(
+              (row) =>
+                row.manageable &&
+                isWatched(row) &&
+                updateRowStatus(updateBy.get(row.name) || null, extraBy.get(row.name) || null).kind === 'update',
+            )
             .map((row) => row.name);
           return h(
             'div',
@@ -1920,17 +1935,24 @@
         // 勾还是那几个。
         const updateCandidates = (() => {
           const names = new Set();
+          const add = (name) => {
+            if (typeof name === 'string' && name !== '' && names.has(name) === false) names.add(name);
+          };
+          // 判据必须和行上的标签同源：updateRowStatus 说 update 才算。以前这里
+          // 用 updateOf.has(name)，那只是「查过这个包」——outOfRange（有新版但
+          // 超出声明范围）和检查失败的行都被算进了「全部更新」，按钮数字比实际
+          // 能装的多，点下去那几行必然失败。
           for (const row of data !== null && Array.isArray(data.rows) ? data.rows : []) {
-            if (row.manageable && row.self !== true && isWatched(row) && updateOf.has(row.name)) {
-              names.add(row.name);
+            if (!row.manageable || row.self === true || !isWatched(row)) continue;
+            if (updateRowStatus(updateBy.get(row.name) || null, extraBy.get(row.name) || null).kind === 'update') {
+              add(row.name);
             }
           }
-          if (extras !== null && Array.isArray(extras.rows)) {
-            for (const row of extras.rows) {
-              if (row.hasUpdate === true && typeof row.name === 'string' && inWatched(row.name)) {
-                names.add(row.name);
-              }
-            }
+          // extras 里没有对应状态行的包（只在 package.json 留了条目的）也要算上，
+          // 它们同样有 updateRowStatus 判定。
+          for (const row of extras !== null && Array.isArray(extras.rows) ? extras.rows : []) {
+            if (typeof row.name !== 'string' || !inWatched(row.name)) continue;
+            if (updateRowStatus(null, row).kind === 'update') add(row.name);
           }
           return [...names];
         })();

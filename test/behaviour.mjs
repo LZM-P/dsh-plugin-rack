@@ -721,5 +721,24 @@ if (failures.length > 0) {
   console.log('BEHAVIOUR_CHECK_FAILED: ' + failures.length + ' problem(s)')
   process.exit(1)
 }
+console.log('the hot swap does not re-take the gate it just released')
+{
+  // 更新完立刻重启会失败，是因为换码前又抢了一次 agents 维护门 —— 而这一轮
+  // 会话正占着它。install 段已经在 use the gate 里跑完并 release 了，
+  // 换码只需要 HMR 自己的独占事务。
+  const body = extract('applyUpdates')
+  check('the swap does not hold agents a second time', !/releaseSwap = await holdAgents/.test(body))
+  check('the swap still runs', body.includes('hotSwapUpdated(ctx)'))
+  // 重启提醒必须真的能在重启后消失：宿主把进程启动时刻交给客户端，
+  // 而且要用 process.uptime() 算，不能用模块求值时间（热替换会重算它）。
+  check('the host reports when this process started', extract('snapshot').includes('bootedAt'))
+  check('the boot time comes from the process clock', source.includes('process.uptime()'))
+}
+
+if (failures.length > 0) {
+  console.log('')
+  console.log('BEHAVIOUR_CHECK_FAILED: ' + failures.length + ' problem(s)')
+  process.exit(1)
+}
 console.log('')
 console.log('BEHAVIOUR_CHECK_OK')
