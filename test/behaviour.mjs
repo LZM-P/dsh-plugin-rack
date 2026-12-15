@@ -735,6 +735,30 @@ console.log('the hot swap does not re-take the gate it just released')
   check('the boot time comes from the process clock', source.includes('process.uptime()'))
 }
 
+console.log('a bulk toggle cannot quietly outgrow what was confirmed')
+{
+  // 2026-12-15: 面板显示「确认关闭 0 个」，服务端按整份名单关掉了 32 个包。
+  // 计数用当前页（被搜索过滤成 0 行），执行用整份名单——两个口径。
+  const body = extract('actBulk')
+  check('the batch asks for the size the user confirmed', body.includes('confirmation.limit'))
+  check('an oversized run is refused, not applied', body.includes('targets.length > confirmation.limit'))
+  check('the refusal happens before the first write', body.indexOf('confirmation.limit') < body.indexOf('bulkJob = {'))
+  check('the route forwards what the panel expected', source.includes('expect === null ? null : { limit: expect }'))
+
+  // 服务端的范围判据必须和「已安装」页一致：出问题的行不是「装好了可用」。
+  // inScope 现在委托 problemOf（服务端版 problemKind），注入后单独测。
+  const inScope = new Function('problemOf', 'return (' + extract('inScope') + ')')(load('problemOf'))
+  const healthy = { manageable: true, official: false, problem: null, phase: 'active' }
+  const incompatible = { manageable: true, official: false, problem: 'incompatible', phase: null }
+  const missing = { manageable: true, official: false, problem: 'missing', phase: null }
+  const loadFailed = { manageable: true, official: false, problem: null, phase: 'failed' }
+  check('a healthy plugin is in the installed scope', inScope(healthy, 'installed') === true)
+  check('an incompatible plugin is out of it', inScope(incompatible, 'installed') === false)
+  check('a plugin with missing files is out of it', inScope(missing, 'installed') === false)
+  check('a load failure is out of it', inScope(loadFailed, 'installed') === false)
+  check('they are all listed under problems', inScope(incompatible, 'failed') === true && inScope(missing, 'failed') === true && inScope(loadFailed, 'failed') === true)
+}
+
 if (failures.length > 0) {
   console.log('')
   console.log('BEHAVIOUR_CHECK_FAILED: ' + failures.length + ' problem(s)')

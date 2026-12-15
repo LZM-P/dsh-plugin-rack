@@ -1853,13 +1853,23 @@ async function writeEnabledBatch(ctx, rows, enabled) {
 }
 function inScope(row, scope) {
   if (!row.manageable) return false
-  if (scope === 'failed') return row.phase === 'failed'
+  // 问题行（加载失败、版本不兼容、包体缺失）不在「装好了能用」的范围内。
+  // 以前只认 fiberPhase==='failed'，于是「开着但不兼容」的包被算进
+  // 已安装页的一键批量，一次关闭就连带把整批装配失败的包一起写进 patch。
+  if (scope === 'failed') return problemOf(row) !== null
   // The panel's pages leave failed rows out of 已安装插件 and 核心组件, so the
   // server side must exclude them too or a bulk action hits more rows than the
   // button's own count promises.
-  if (scope === 'installed') return !row.official && row.phase !== 'failed'
-  if (scope === 'core') return row.official && row.phase !== 'failed'
+  if (scope === 'installed') return !row.official && problemOf(row) === null
+  if (scope === 'core') return row.official && problemOf(row) === null
   return false
+}
+
+/** 这一行是不是「装上了但跑不起来」——服务端版 problemKind，与客户端同源。 */
+function problemOf(row) {
+  if (row === null || row === undefined || typeof row !== 'object') return null
+  if (typeof row.problem === 'string' && row.problem !== '') return row.problem
+  return row.phase === 'failed' ? 'failed' : null
 }
 
 /**
@@ -1966,7 +1976,7 @@ function cancelBulk() {
   return { ok: true, cancelled: true, bulk: bulkSnapshot() }
 }
 
-async function actBulk(ctx, enabled, scope, mode) {
+async function actBulk(ctx, enabled, scope, mode, confirmation = null) {
   if (bulkJob !== null && bulkJob.running) {
     return { ok: false, message: 'a bulk run is already in progress' }
   }
@@ -2017,6 +2027,20 @@ async function actBulk(ctx, enabled, scope, mode) {
       unchanged += 1
     } else {
       targets.push(row)
+    }
+  }
+
+  // 一次请求能改多少行必须由调用方说清，而不是「名单里恰好扫到多少」。
+  // 2026-12-15：面板显示「确认关闭 0 个」，服务端却按名单关掉了 32 个包——
+  // 计数口径（当前页）和执行口径（整份名单）不是同一个。这里让调用方把
+  // 它确认过的规模作为上限递上来，超出就整批拒绝，让人重新确认。
+  if (confirmation !== null && confirmation !== undefined && targets.length > confirmation.limit) {
+    endMutation()
+    return {
+      ok: false,
+      wouldChange: targets.length,
+      limit: confirmation.limit,
+      message: `这次会改动 ${targets.length} 个插件，超过面板确认的 ${confirmation.limit} 个；请重新勾选后再试`,
     }
   }
 
@@ -2804,11 +2828,114 @@ async function hotSwapUpdated(ctx) {
   if (hmr === undefined || hmr === null || typeof hmr.runReload !== 'function') {
     return { ok: false, reason: 'host HMR service is unavailable' }
   }
+  let manifest = null
+  try {
+    manifest = profileManifestText(ctx)
+    await hmr.runReload(() => hmr.reconcileProfile())
+    return { ok: true, snapshot: await entrySnapshot(ctx) }
+  } catch (error) {
+    // A reconcile that throws has already moved the profile: entries it
+    // reloaded stay down, and the manifest or patch it wrote stays written.
+    // Saying "the swap failed" while leaving the half-applied state is how a
+    // failed update turned into a host where nothing loads. The snapshot is
+    // taken *after* the throw on purpose: it is the state to return to, not
+    // the one the reconcile was rewriting.
+    const repair = manifest === null ? null : await restoreProfile(ctx, manifest)
+    const reason = error instanceof Error ? error.message : String(error)
+    return repair === null
+      ? { ok: false, reason, snapshot: null }
+      : { ok: false, reason, recovered: repair.ok, snapshot: await entrySnapshot(ctx) }
+  }
+}
+
+/** Every plugin entry with its current enablement, or null when the host cannot be asked. */
+async function entrySnapshot(ctx) {
+  const manager = ctx.pluginManager
+  if (manager === undefined || manager === null || typeof manager.listPlugins !== 'function') return null
+  try {
+    const rows = await manager.listPlugins()
+    return new Map((Array.isArray(rows) ? rows : []).map(row => [row.entryId, row]))
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Snapshot the two files a reconcile rewrites, so a failed swap can be undone.
+ *
+ * `reconcileProfile` re-reads `package.json` and `cordis.patch.yml`, and the
+ * loader has already stopped the entries whose modules it evicted. Whenever a
+ * reconcile does not come back clean, restarting on those files is the only
+ * way up — so they have to be restorable.
+ */
+function profileManifestText(ctx) {
+  const facts = profileFacts(ctx)
+  if (facts === null) return null
+  let text
+  try {
+    text = readFileSync(join(facts.dir, 'package.json'), 'utf8')
+  } catch {
+    return null
+  }
+  let patch = null
+  const patchPath = typeof ctx.get === 'function' ? ctx.get('profileContext')?.patchPath : undefined
+  if (typeof patchPath === 'string') {
+    try {
+      patch = readFileSync(patchPath, 'utf8')
+    } catch {
+      patch = null
+    }
+  }
+  return { dir: facts.dir, text, patchPath: typeof patchPath === 'string' ? patchPath : null, patch }
+}
+
+/**
+ * Which plugin entries are down right now, and were not before the swap?
+ *
+ * Only decisive evidence counts: the entry is gone from `listPlugins()`, or the
+ * host reports the bundle's error. "Ran a second ago, not running this second"
+ * is what a reconcile looks like while it works, so it is checked with a second
+ * sample instead of being reported as a failure. Returns null when the host
+ * cannot be asked.
+ */
+async function deadAfterSwap(ctx, before) {
+  if (before.snapshot === null || before.snapshot === undefined) return null
+  const judge = current => {
+    if (current === null) return null
+    const dead = []
+    for (const [entryId, row] of before.snapshot) {
+      if (row.enabled !== true) continue
+      const now = current.get(entryId)
+      if (now === undefined || now.enabled !== true) dead.push({ entryId, name: row.moduleName ?? entryId })
+    }
+    return dead
+  }
+  let dead = judge(await entrySnapshot(ctx))
+  if (dead === null || dead.length === 0) return dead
+  await new Promise(resolve => setTimeout(resolve, 5000))
+  const again = judge(await entrySnapshot(ctx))
+  return again !== null && again.length > 0 ? again : dead
+}
+
+async function restoreProfile(ctx, snapshot) {
+  try {
+    writeFileSync(join(snapshot.dir, 'package.json'), snapshot.text, 'utf8')
+    if (snapshot.patch !== null) writeFileSync(snapshot.patchPath, snapshot.patch, 'utf8')
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : String(error) }
+  }
+  const hmr = ctx.get('hmr')
+  if (hmr === undefined || hmr === null || typeof hmr.runReload !== 'function') {
+    return { ok: false, reason: 'profile restored on disk; restart to load it' }
+  }
   try {
     await hmr.runReload(() => hmr.reconcileProfile())
     return { ok: true }
   } catch (error) {
-    return { ok: false, reason: error instanceof Error ? error.message : String(error) }
+    return {
+      ok: false,
+      reason: `profile restored on disk but not reloaded: ${error instanceof Error ? error.message : String(error)}`,
+    }
   }
 }
 
@@ -3271,6 +3398,18 @@ async function applyUpdates(ctx, names, pinned = null, job = null, options = nul
     swap = await hotSwapUpdated(ctx)
   } catch (error) {
     swap = { ok: false, reason: error instanceof Error ? error.message : String(error) }
+  }
+  // A reconcile is not one step: every entry whose files changed is stopped and
+  // started on its own, and one that fails to load leaves the ones after it
+  // stopped. Measure what is actually running instead of trusting the call.
+  // (2026-12-15: a swap over the built-in plugin manager reported ok; measured
+  // minutes later, 34 bundles had gone dark one after another.)
+  const fallen = await deadAfterSwap(ctx, swap)
+  if (swap.ok === true && fallen !== null && fallen.length > 0) {
+    swap = {
+      ok: false,
+      reason: `${fallen.length} entry(ies) did not come back: ${fallen.slice(0, 6).map(one => one.name).join(', ')}`,
+    }
   }
   const log = writeUpdateLog(
     `OK ${installed.length} package(s)${failures.length === 0 ? '' : `, ${failures.length} failed`}`,
@@ -5193,7 +5332,21 @@ async function handle(ctx, req, res) {
     if (body.cancel === true) return send(res, 200, cancelBulk())
     if (typeof body.enabled !== 'boolean') throw new HttpError(400, 'enabled must be a boolean')
     const mode = body.save === true ? 'save' : 'live'
-    return send(res, 200, await actBulk(ctx, body.enabled, String(body.scope ?? ''), mode))
+    // `expect` is what the panel told the user it was about to change. A bulk
+    // request that would touch a different number is refused instead of
+    // running: the confirmation exists to be honoured, not to be decoration.
+    const expect = Number.isInteger(body.expect) && body.expect > 0 ? body.expect : null
+    return send(
+      res,
+      200,
+      await actBulk(
+        ctx,
+        body.enabled,
+        String(body.scope ?? ''),
+        mode,
+        expect === null ? null : { limit: expect },
+      ),
+    )
   }
   if (method === 'POST' && path === '/roster') {
     const body = await readJsonBody(req)

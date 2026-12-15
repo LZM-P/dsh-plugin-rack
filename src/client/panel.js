@@ -943,6 +943,9 @@
               enabled,
               scope: typeof scope === 'string' ? scope : '',
               save: save === true,
+              // 用户刚才在确认框里看到的数字。服务端按它做上限校验：真要动的
+              // 行数和这个数不一致就整批拒绝，而不是「显示 0 个、关掉 32 个」。
+              expect: ask.total,
             });
           } catch (failure) {
             setToast({ kind: 'err', text: String(failure && failure.message ? failure.message : failure) });
@@ -1787,8 +1790,19 @@
           // The server acts on 自动清单 ∩ 页面范围, not on what the search box
           // happens to show, so the confirm dialog must count that set —
           // group.rows is the filtered view and can understate it badly.
-          const autoInScope = current.rows.filter(
-            (row) => row.manageable && isAuto(row) && !row.self,
+          // 这个数字有两个读者：按钮上的「确认关闭 N 个」，和服务端真正会动的
+          // 那一批。服务端按「自动名单 ∩ 页面范围」算（actBulk 的 wanted），
+          // 而页面范围是按 official 分的——所以这里必须用同一个范围判据，
+          // 不能只看当前页的行。2026-12-15：搜索框把这一页过滤成 0 行之后，
+          // 按钮显示「0 个」却是可点的，服务端照样把整批 32 个包关掉了。
+          const inBulkScope = (row) =>
+            group.scope === 'core'
+              ? row.official === true
+              : group.scope === 'installed'
+                ? row.official !== true
+                : true;
+          const autoInScope = data.rows.filter(
+            (row) => row.manageable && isAuto(row) && !row.self && inBulkScope(row) && problemKind(row) === null,
           ).length;
           // 这一页里当前真正能装的包。判据必须和行上的标签同源：updateOf.has()
           // 只说明「查过这个包」，outOfRange（有新版但超出声明范围）和检查失败
