@@ -100,7 +100,12 @@ try {
   writeFileSync(join(userRoot, 'broken', 'SKILL.md'), 'not a skill file\n', 'utf8')
   mkdirSync(join(userRoot, 'not-a-skill'), { recursive: true })
 
-  const roots = skillRoots({ dshHome: join(workspace, 'dsh'), agentsHome: join(workspace, 'agents'), projectRoots: [projectRoot] })
+  const roots = skillRoots({
+    dshHome: join(workspace, 'dsh'),
+    agentsHome: join(workspace, 'agents'),
+    externalHome: join(workspace, 'no-external-home'),
+    projectRoots: [projectRoot],
+  })
   eq(roots.map((root) => root.key), ['project:' + projectRoot, 'project-agents:' + projectRoot, 'user', 'agents'], 'roots are listed in precedence order')
 
   const scanned = scanSkills(roots)
@@ -117,7 +122,14 @@ try {
     'a root with no skills directory is reported missing rather than invented',
   )
 
-  const missing = scanSkills(skillRoots({ dshHome: join(workspace, 'nope'), agentsHome: join(workspace, 'nope2'), projectRoots: [] }))
+  const missing = scanSkills(
+    skillRoots({
+      dshHome: join(workspace, 'nope'),
+      agentsHome: join(workspace, 'nope2'),
+      externalHome: join(workspace, 'nope3'),
+      projectRoots: [],
+    }),
+  )
   check(missing.roots.every((root) => root.exists === false), 'a missing root is reported, and does not throw')
   eq(missing.skills.length, 0, 'a missing root contributes no skills')
 
@@ -210,6 +222,7 @@ try {
     const roots = skillRoots({
       dshHome: join(workspace, 'empty-dsh'),
       agentsHome: join(workspace, 'empty-agents'),
+      externalHome: join(workspace, 'no-external-home'),
       projectRoots: [],
       pluginRoots: found,
     })
@@ -230,6 +243,7 @@ try {
     const both = skillRoots({
       dshHome: join(workspace, 'dsh'),
       agentsHome: join(workspace, 'empty-agents'),
+      externalHome: join(workspace, 'no-external-home'),
       projectRoots: [],
       pluginRoots: found,
     })
@@ -270,6 +284,7 @@ try {
     const roots = skillRoots({
       dshHome: join(workspace, 'empty-dsh'),
       agentsHome: join(workspace, 'empty-agents'),
+      externalHome: join(workspace, 'no-external-home'),
       projectRoots: [],
       pluginRoots: packages,
     })
@@ -290,6 +305,79 @@ try {
         .map(() => 'plugins'),
     )
     eq(keys.size, 1, 'all bundled skills collapse into a single display group')
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+  }
+}
+
+console.log('other agents ship skills too, and we can only look at them')
+{
+  const workspace = mkdtempSync(join(tmpdir(), 'rack-external-'))
+  try {
+    const home = join(workspace, 'home')
+    const codexDir = join(home, '.codex', 'skills', 'from-codex')
+    mkdirSync(codexDir, { recursive: true })
+    writeFileSync(
+      join(codexDir, 'SKILL.md'),
+      '---\nname: from-codex\ndescription: a skill only another agent ships\n---\nbody\n',
+      'utf8',
+    )
+    // 存在但空：应当被列出来（用户能看见"这个工具装了、目前没有技能"），
+    // 只要它真的存在。
+    mkdirSync(join(home, '.claude', 'skills'), { recursive: true })
+    // 不存在的那家不出现。
+
+    const roots = skillRoots({
+      dshHome: join(workspace, 'dsh'),
+      agentsHome: join(workspace, 'agents'),
+      projectRoots: [],
+      externalHome: home,
+    })
+    const codex = roots.find((root) => root.key === 'external:codex')
+    check(codex !== undefined, 'an installed folder of another agent becomes a root')
+    check(codex?.writable === false, 'and it is read-only: we never write there')
+    check(codex?.external === true, 'and it is marked as somebody else\'s')
+    check(codex?.tool === 'Codex', 'the root carries the tool name the panel shows')
+    check(roots.find((root) => root.key === 'external:claude') !== undefined, 'an empty but existing folder is listed')
+    check(roots.find((root) => root.key === 'external:trae') === undefined, 'a folder that is not there is not invented')
+    check(
+      roots.filter((root) => root.external === true).every((root) => (root.rank ?? 0) > 600),
+      'external roots rank last, so a DSH copy of the same name still wins',
+    )
+
+    const scanned = scanSkills(roots)
+    const skill = scanned.skills.find((entry) => entry.name === 'from-codex')
+    check(skill !== undefined && skill.rootKey === 'external:codex', 'its skills are scanned like any other')
+    const externalEntry = scanned.roots.find((root) => root.key === 'external:codex')
+    check(externalEntry?.writable === false, 'the read-only flag survives the scan')
+    check(externalEntry?.external === true, 'and so does the external flag')
+
+    // 把同名的外部副本当「已关闭」投给核心，只是把别人的路径写进账上：
+    // 它不是 DSH 会加载的东西，投出去就是一处说不清的来源。
+    writeSkillState(workspace, { disabled: ['from-codex'], notes: {} })
+    const policy = createSkillPolicyProvider({
+      read: () => readSkillState(workspace),
+      scan: () => resolveWinners(scanSkills(roots).skills),
+    })
+    eq(
+      (await policy.list()).candidates,
+      [],
+      'an external copy is never offered to the policy layer, even under a disabled name',
+    )
+
+    // 同名时 DSH 自己的那份必须赢：外部副本只能是影子。
+    const userDir = join(workspace, 'dsh', 'skills', 'from-codex')
+    mkdirSync(userDir, { recursive: true })
+    writeFileSync(
+      join(userDir, 'SKILL.md'),
+      '---\nname: from-codex\ndescription: the copy DSH actually loads\n---\nbody\n',
+      'utf8',
+    )
+    const merged = resolveWinners(scanSkills(roots).skills)
+    const winner = merged.find((entry) => entry.name === 'from-codex' && entry.winner === true)
+    const shadow = merged.find((entry) => entry.name === 'from-codex' && entry.shadowedBy !== undefined)
+    check(winner !== undefined && winner.rootKey === 'user', 'the DSH copy wins the name')
+    check(shadow !== undefined && shadow.rootKey === 'external:codex', 'the other agent\'s copy is only a shadow')
   } finally {
     rmSync(workspace, { recursive: true, force: true })
   }

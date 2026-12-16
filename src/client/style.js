@@ -78,6 +78,9 @@
       '.pd-input:focus{border-color:var(--dsw-alias-state-business-primary)}',
       '.pd-stats{display:flex;flex-wrap:wrap;gap:14px;font-size:12px;color:var(--dsw-alias-label-secondary);margin-bottom:4px}',
       '.pd-stats b{font-weight:600;color:var(--dsw-alias-label-primary)}',
+      // 外部副本的数量单独放在统计条最右，与开/关分开：它不是开关状态。
+      '.pd-stat-ext{margin-left:auto;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary);',
+      'border-left:1px solid var(--dsw-alias-border-l2);padding-left:10px;white-space:nowrap}',
       // One grid template shared by the column-head line and every row, so the
       // labels sit exactly over their controls and no row can drift sideways.
       '.pd-group{--pd-cols:12px minmax(0,1fr) 40px 56px 28px 20px;',
@@ -85,11 +88,11 @@
       'background:var(--dsw-alias-bg-layer-1);overflow:hidden}',
       // Group header: title line, then a column-head line on the row grid.
       '.pd-group-head{display:flex;flex-direction:column;gap:5px;padding:9px 14px 7px;',
+      'background:var(--dsw-alias-bg-layer-2);border-bottom:1px solid var(--dsw-alias-border-l2)}',
       '.pd-title-row{display:flex;align-items:center;gap:8px;min-width:0}',
       '.pd-colhead{display:grid;grid-template-columns:var(--pd-cols);gap:10px;align-items:center}',
       '.pd-colhead-label{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary);',
       'text-align:center;white-space:nowrap}',
-      'background:var(--dsw-alias-bg-layer-2);border-bottom:1px solid var(--dsw-alias-border-l2)}',
       '.pd-group-head[data-collapsed="true"]{border-bottom:none}',
       '.pd-chevron{appearance:none;border:none;background:transparent;padding:0;cursor:pointer;',
       'color:var(--dsw-alias-label-tertiary);display:inline-flex;align-items:center;justify-content:center;',
@@ -98,10 +101,17 @@
       '.pd-group-title{font-size:13px;font-weight:600;line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:40%}',
       '.pd-group-count{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}',
       '.pd-group-note{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary);margin-left:2px}',
+      // 外部组的说明行是「这里不是你的、也写不进去」这句话的载体，压成最暗的
+      // 灰就等于把唯一能看懂的信号藏起来；路径要用可断词收口，窄面板不裁句。
+      '.pd-group-external .pd-group-note{color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}',
       // Bulk buttons sit in the name-column cell of the column-head line.
       '.pd-group-bulk{display:flex;align-items:center;gap:8px;min-width:0;overflow-x:auto}',
       '.pd-group-bulk .pd-btn{flex:none}',
       '.pd-group-bulk-sep{width:1px;height:16px;background:var(--dsw-alias-border-l2);margin:0 2px;flex:none}',
+      // 别的 agent 的目录：一道细左沿 + 弱色徽章。只借一层视觉区分，不抢主列表。
+      '.pd-group-external{border-left:2px solid var(--dsw-alias-border-l2);border-top-left-radius:6px;border-bottom-left-radius:6px}',
+      '.pd-badge-external{flex:none;font-size:10px;line-height:16px;padding:0 6px;border-radius:999px;color:var(--dsw-alias-label-tertiary);border:1px solid var(--dsw-alias-border-l2);white-space:nowrap}',
+      '.pd-lock{display:inline-flex;align-items:center;justify-content:center;width:100%;height:20px;color:var(--dsw-alias-label-tertiary);cursor:help}',
       // Small inline uninstall button at the end of a plugin row: grey trash
       // icon, turns red on hover / when it is in the click-again confirm state.
       '.pd-row-uninstall{appearance:none;border:none;background:transparent;padding:0;cursor:pointer;',

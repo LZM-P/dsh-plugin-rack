@@ -287,11 +287,16 @@ async function skillSnapshot(ctx) {
     roots: list,
     skills,
     summary: {
-      total: skills.length,
-      enabled: skills.filter((skill) => skill.enabled === true).length,
-      disabled: skills.filter((skill) => skill.enabled !== true && skill.loadable === true).length,
-      broken: skills.filter((skill) => skill.loadable !== true).length,
-      shadowed: skills.filter((skill) => skill.shadowedBy !== undefined).length,
+      // 统计只算 DSH 自己能管的那份：外部副本用户一个都控制不了，算进
+      // 「已启用」就是「我开启了几百个技能」的假账。数量另记一个 external。
+      total: skills.filter((skill) => skill.external !== true).length,
+      external: skills.filter((skill) => skill.external === true).length,
+      enabled: skills.filter((skill) => skill.external !== true && skill.enabled === true).length,
+      disabled: skills.filter(
+        (skill) => skill.external !== true && skill.enabled !== true && skill.loadable === true,
+      ).length,
+      broken: skills.filter((skill) => skill.external !== true && skill.loadable !== true).length,
+      shadowed: skills.filter((skill) => skill.external !== true && skill.shadowedBy !== undefined).length,
     },
     statePath: join(stateDir(), 'skills.json'),
   }

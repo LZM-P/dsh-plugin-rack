@@ -2433,18 +2433,32 @@
           return true;
         };
         const skillGroups = skillRoots
-          .filter((root) => root.exists !== false && (root.skills || []).length > 0)
+          .filter(
+            (root) =>
+              root.exists !== false &&
+              ((root.skills || []).length > 0 || root.external === true),
+          )
           .map((root) => ({
             root,
             skills: (root.skills || [])
               .filter((skill) => skillMatches(skill) && skillStateOk(skill))
               .sort((a, b) => a.name.localeCompare(b.name)),
           }))
-          .filter((group) => group.skills.length > 0);
+          .filter(
+            (group) =>
+              group.skills.length > 0 ||
+              (group.root.external === true && group.root.exists !== false),
+          );
         const skillShown = skillGroups.reduce((n, group) => n + group.skills.length, 0);
-        const skillCounts = { total: 0, on: 0, off: 0 };
+        const skillCounts = { total: 0, on: 0, off: 0, external: 0 };
+        // 别的 agent 的副本不进「开/关」统计：用户一个都控制不了，把它们算进
+        // 「已启用」读起来就是「我开启了 400 多个技能」的假话。单独记一个数。
         for (const root of skillRoots) {
           for (const skill of root.skills || []) {
+            if (root.external === true || skill.external === true) {
+              skillCounts.external += 1
+              continue
+            }
             skillCounts.total += 1;
             if (skill.enabled === true) skillCounts.on += 1;
             else skillCounts.off += 1;
@@ -2467,6 +2481,14 @@
           skillStat('all', [h('b', { key: 'n' }, String(skillCounts.total)), ' ' + t('unitSkills')]),
           skillStat('enabled', [t('on') + ' ', h('b', { key: 'n' }, String(skillCounts.on))]),
           skillStat('disabled', [t('off') + ' ', h('b', { key: 'n' }, String(skillCounts.off))]),
+          skillCounts.external > 0
+            ? h(
+                'span',
+                { className: 'pd-stat-ext', title: t('skillManagedBy', { tool: t('skillExternal') }) },
+                t('skillExternal') + ' ',
+                h('b', { key: 'ext' }, String(skillCounts.external)),
+              )
+            : null,
           skillShown === skillCounts.total
             ? null
             : h('span', null, t('shown') + ' ', h('b', null, String(skillShown))),
@@ -2551,13 +2573,41 @@
               h(
                 'div',
                 { className: 'pd-cell pd-cell-power', onClick: (event) => event.stopPropagation() },
-                h(PowerSwitch, {
-                  checked: skill.enabled === true,
-                  pending: pending['skill:' + key] === true,
-                  disabled: blocked,
-                  label: t('skillToggle') + ' ' + (skill.name),
-                  onChange: (next) => void toggleSkill(root, skill, next),
-                }),
+                // 只读组里不放开关：一个永远点不动的开关比一个明确的锁更像坏了。
+                readonly
+                  ? h(
+                      'span',
+                      {
+                        className: 'pd-lock',
+                        title:
+                          root.external === true
+                          ? t('skillManagedBy', { tool: skillRootTitle(root, t) })
+                          : t('readOnly'),
+                        'aria-label':
+                          root.external === true
+                            ? t('skillManagedBy', { tool: skillRootTitle(root, t) })
+                            : t('readOnly'),
+                      },
+                      h(
+                        'svg',
+                        { width: 12, height: 12, viewBox: '0 0 12 12', 'aria-hidden': true },
+                        h('rect', {
+                          x: 2.5, y: 5.4, width: 7, height: 5.1, rx: 1.2,
+                          fill: 'none', stroke: 'currentColor', strokeWidth: 1.2,
+                        }),
+                        h('path', {
+                          d: 'M4.2 5.4 V4.1 a1.8 1.8 0 0 1 3.6 0 v1.3',
+                          fill: 'none', stroke: 'currentColor', strokeWidth: 1.2, strokeLinecap: 'round',
+                        }),
+                      ),
+                    )
+                  : h(PowerSwitch, {
+                      checked: skill.enabled === true,
+                      pending: pending['skill:' + key] === true,
+                      disabled: blocked,
+                      label: t('skillToggle') + ' ' + (skill.name),
+                      onChange: (next) => void toggleSkill(root, skill, next),
+                    }),
               ),
               // 技能没有「自动/手动」与卸载两列：占位保住行网格几何。
               h('span'),
@@ -2663,6 +2713,9 @@
         };
         const skillGroupNode = (group) => {
           const collapseKey = 'skills:' + group.root.key;
+          // 别的 agent 的目录：只读、只展示。整组换一套克制的标记，而不是把
+          // 267 个可点但点不动的开关铺在页面上。
+          const external = group.root.external === true;
           // 全是重复副本的来源（例如 ~/.codex/skills 里的旧拷贝）默认折叠：
           // 它们在这里点不了开关，展开只是信息，不该占满整页。
           const allShadowed = group.skills.every((skill) => !!skill.shadowedBy);
@@ -2670,7 +2723,10 @@
           const isCollapsed = explicit === undefined ? allShadowed : explicit === true;
           return h(
             'div',
-            { className: 'pd-group', key: group.root.key },
+            {
+              className: 'pd-group' + (external ? ' pd-group-external' : ''),
+              key: group.root.key,
+            },
             h(
               'div',
               { className: 'pd-group-head', 'data-collapsed': isCollapsed ? 'true' : 'false' },
@@ -2702,12 +2758,17 @@
                   ),
                 ),
                 h('div', { className: 'pd-group-title' }, skillRootTitle(group.root, t)),
+                external
+                  ? h('span', { className: 'pd-badge-external' }, t('skillExternal'))
+                  : null,
                 h('div', { className: 'pd-group-count' }, String(group.skills.length)),
               ),
               h(
                 'div',
                 { className: 'pd-group-note', title: group.root.path },
-                group.root.path + (allShadowed ? ' · ' + t('skillShadowed') : ''),
+                group.root.path +
+                  (external ? ' · ' + t('skillManagedBy', { tool: skillRootTitle(group.root, t) }) : '') +
+                  (allShadowed ? ' · ' + t('skillShadowed') : ''),
               ),
             ),
             isCollapsed ? null : h('div', null, group.skills.map((skill) => skillRowNode(group.root, skill))),

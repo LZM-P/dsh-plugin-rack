@@ -65,6 +65,8 @@ window.__ModuleLoader__.load({
         skillLinked: 'linked',
         skillInvalid: 'not loadable',
         skillDiagnostics: 'diagnostics',
+        skillExternal: 'other agent',
+        skillManagedBy: '{tool} owns this folder; the rack never writes it',
         loadFailed: 'Could not load plugins',
         hostMissing: 'The Host half did not answer. It may be disabled, or the app needs a restart.',
         readOnly: 'read-only',
@@ -270,6 +272,8 @@ window.__ModuleLoader__.load({
         skillLinked: '链接',
         skillInvalid: '不可加载',
         skillDiagnostics: '诊断',
+        skillExternal: '外部',
+        skillManagedBy: '{tool} 的目录，rack 不写入',
         loadFailed: '无法读取插件列表',
         hostMissing: '宿主端没有响应：插件可能被停用，或需要重启。',
         readOnly: '只读',
@@ -960,6 +964,11 @@ function updatableTotal(updates, extras, isWatched) {
  */
 function skillRootTitle(root, t) {
   const key = root !== null && typeof root === 'object' ? String(root.key ?? '') : '';
+  // 外部工具那一组的标题就是工具名（Codex / Claude Code …）。产品名不翻译，
+  // 也不该被字典里漏掉一个键就退化成 "external:codex"。
+  if (root !== null && typeof root === 'object' && typeof root.tool === 'string' && root.tool !== '') {
+    return root.tool;
+  }
   if (key !== '') {
     const lookup = (name) => {
       const translated = t('skillRoot:' + name);
@@ -1135,6 +1144,9 @@ function jobPhaseKey(phase) {
       '.pd-input:focus{border-color:var(--dsw-alias-state-business-primary)}',
       '.pd-stats{display:flex;flex-wrap:wrap;gap:14px;font-size:12px;color:var(--dsw-alias-label-secondary);margin-bottom:4px}',
       '.pd-stats b{font-weight:600;color:var(--dsw-alias-label-primary)}',
+      // 外部副本的数量单独放在统计条最右，与开/关分开：它不是开关状态。
+      '.pd-stat-ext{margin-left:auto;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary);',
+      'border-left:1px solid var(--dsw-alias-border-l2);padding-left:10px;white-space:nowrap}',
       // One grid template shared by the column-head line and every row, so the
       // labels sit exactly over their controls and no row can drift sideways.
       '.pd-group{--pd-cols:12px minmax(0,1fr) 40px 56px 28px 20px;',
@@ -1142,11 +1154,11 @@ function jobPhaseKey(phase) {
       'background:var(--dsw-alias-bg-layer-1);overflow:hidden}',
       // Group header: title line, then a column-head line on the row grid.
       '.pd-group-head{display:flex;flex-direction:column;gap:5px;padding:9px 14px 7px;',
+      'background:var(--dsw-alias-bg-layer-2);border-bottom:1px solid var(--dsw-alias-border-l2)}',
       '.pd-title-row{display:flex;align-items:center;gap:8px;min-width:0}',
       '.pd-colhead{display:grid;grid-template-columns:var(--pd-cols);gap:10px;align-items:center}',
       '.pd-colhead-label{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary);',
       'text-align:center;white-space:nowrap}',
-      'background:var(--dsw-alias-bg-layer-2);border-bottom:1px solid var(--dsw-alias-border-l2)}',
       '.pd-group-head[data-collapsed="true"]{border-bottom:none}',
       '.pd-chevron{appearance:none;border:none;background:transparent;padding:0;cursor:pointer;',
       'color:var(--dsw-alias-label-tertiary);display:inline-flex;align-items:center;justify-content:center;',
@@ -1155,10 +1167,17 @@ function jobPhaseKey(phase) {
       '.pd-group-title{font-size:13px;font-weight:600;line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:40%}',
       '.pd-group-count{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}',
       '.pd-group-note{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary);margin-left:2px}',
+      // 外部组的说明行是「这里不是你的、也写不进去」这句话的载体，压成最暗的
+      // 灰就等于把唯一能看懂的信号藏起来；路径要用可断词收口，窄面板不裁句。
+      '.pd-group-external .pd-group-note{color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}',
       // Bulk buttons sit in the name-column cell of the column-head line.
       '.pd-group-bulk{display:flex;align-items:center;gap:8px;min-width:0;overflow-x:auto}',
       '.pd-group-bulk .pd-btn{flex:none}',
       '.pd-group-bulk-sep{width:1px;height:16px;background:var(--dsw-alias-border-l2);margin:0 2px;flex:none}',
+      // 别的 agent 的目录：一道细左沿 + 弱色徽章。只借一层视觉区分，不抢主列表。
+      '.pd-group-external{border-left:2px solid var(--dsw-alias-border-l2);border-top-left-radius:6px;border-bottom-left-radius:6px}',
+      '.pd-badge-external{flex:none;font-size:10px;line-height:16px;padding:0 6px;border-radius:999px;color:var(--dsw-alias-label-tertiary);border:1px solid var(--dsw-alias-border-l2);white-space:nowrap}',
+      '.pd-lock{display:inline-flex;align-items:center;justify-content:center;width:100%;height:20px;color:var(--dsw-alias-label-tertiary);cursor:help}',
       // Small inline uninstall button at the end of a plugin row: grey trash
       // icon, turns red on hover / when it is in the click-again confirm state.
       '.pd-row-uninstall{appearance:none;border:none;background:transparent;padding:0;cursor:pointer;',
@@ -3807,18 +3826,32 @@ function jobPhaseKey(phase) {
           return true;
         };
         const skillGroups = skillRoots
-          .filter((root) => root.exists !== false && (root.skills || []).length > 0)
+          .filter(
+            (root) =>
+              root.exists !== false &&
+              ((root.skills || []).length > 0 || root.external === true),
+          )
           .map((root) => ({
             root,
             skills: (root.skills || [])
               .filter((skill) => skillMatches(skill) && skillStateOk(skill))
               .sort((a, b) => a.name.localeCompare(b.name)),
           }))
-          .filter((group) => group.skills.length > 0);
+          .filter(
+            (group) =>
+              group.skills.length > 0 ||
+              (group.root.external === true && group.root.exists !== false),
+          );
         const skillShown = skillGroups.reduce((n, group) => n + group.skills.length, 0);
-        const skillCounts = { total: 0, on: 0, off: 0 };
+        const skillCounts = { total: 0, on: 0, off: 0, external: 0 };
+        // 别的 agent 的副本不进「开/关」统计：用户一个都控制不了，把它们算进
+        // 「已启用」读起来就是「我开启了 400 多个技能」的假话。单独记一个数。
         for (const root of skillRoots) {
           for (const skill of root.skills || []) {
+            if (root.external === true || skill.external === true) {
+              skillCounts.external += 1
+              continue
+            }
             skillCounts.total += 1;
             if (skill.enabled === true) skillCounts.on += 1;
             else skillCounts.off += 1;
@@ -3841,6 +3874,14 @@ function jobPhaseKey(phase) {
           skillStat('all', [h('b', { key: 'n' }, String(skillCounts.total)), ' ' + t('unitSkills')]),
           skillStat('enabled', [t('on') + ' ', h('b', { key: 'n' }, String(skillCounts.on))]),
           skillStat('disabled', [t('off') + ' ', h('b', { key: 'n' }, String(skillCounts.off))]),
+          skillCounts.external > 0
+            ? h(
+                'span',
+                { className: 'pd-stat-ext', title: t('skillManagedBy', { tool: t('skillExternal') }) },
+                t('skillExternal') + ' ',
+                h('b', { key: 'ext' }, String(skillCounts.external)),
+              )
+            : null,
           skillShown === skillCounts.total
             ? null
             : h('span', null, t('shown') + ' ', h('b', null, String(skillShown))),
@@ -3925,13 +3966,41 @@ function jobPhaseKey(phase) {
               h(
                 'div',
                 { className: 'pd-cell pd-cell-power', onClick: (event) => event.stopPropagation() },
-                h(PowerSwitch, {
-                  checked: skill.enabled === true,
-                  pending: pending['skill:' + key] === true,
-                  disabled: blocked,
-                  label: t('skillToggle') + ' ' + (skill.name),
-                  onChange: (next) => void toggleSkill(root, skill, next),
-                }),
+                // 只读组里不放开关：一个永远点不动的开关比一个明确的锁更像坏了。
+                readonly
+                  ? h(
+                      'span',
+                      {
+                        className: 'pd-lock',
+                        title:
+                          root.external === true
+                          ? t('skillManagedBy', { tool: skillRootTitle(root, t) })
+                          : t('readOnly'),
+                        'aria-label':
+                          root.external === true
+                            ? t('skillManagedBy', { tool: skillRootTitle(root, t) })
+                            : t('readOnly'),
+                      },
+                      h(
+                        'svg',
+                        { width: 12, height: 12, viewBox: '0 0 12 12', 'aria-hidden': true },
+                        h('rect', {
+                          x: 2.5, y: 5.4, width: 7, height: 5.1, rx: 1.2,
+                          fill: 'none', stroke: 'currentColor', strokeWidth: 1.2,
+                        }),
+                        h('path', {
+                          d: 'M4.2 5.4 V4.1 a1.8 1.8 0 0 1 3.6 0 v1.3',
+                          fill: 'none', stroke: 'currentColor', strokeWidth: 1.2, strokeLinecap: 'round',
+                        }),
+                      ),
+                    )
+                  : h(PowerSwitch, {
+                      checked: skill.enabled === true,
+                      pending: pending['skill:' + key] === true,
+                      disabled: blocked,
+                      label: t('skillToggle') + ' ' + (skill.name),
+                      onChange: (next) => void toggleSkill(root, skill, next),
+                    }),
               ),
               // 技能没有「自动/手动」与卸载两列：占位保住行网格几何。
               h('span'),
@@ -4037,6 +4106,9 @@ function jobPhaseKey(phase) {
         };
         const skillGroupNode = (group) => {
           const collapseKey = 'skills:' + group.root.key;
+          // 别的 agent 的目录：只读、只展示。整组换一套克制的标记，而不是把
+          // 267 个可点但点不动的开关铺在页面上。
+          const external = group.root.external === true;
           // 全是重复副本的来源（例如 ~/.codex/skills 里的旧拷贝）默认折叠：
           // 它们在这里点不了开关，展开只是信息，不该占满整页。
           const allShadowed = group.skills.every((skill) => !!skill.shadowedBy);
@@ -4044,7 +4116,10 @@ function jobPhaseKey(phase) {
           const isCollapsed = explicit === undefined ? allShadowed : explicit === true;
           return h(
             'div',
-            { className: 'pd-group', key: group.root.key },
+            {
+              className: 'pd-group' + (external ? ' pd-group-external' : ''),
+              key: group.root.key,
+            },
             h(
               'div',
               { className: 'pd-group-head', 'data-collapsed': isCollapsed ? 'true' : 'false' },
@@ -4076,12 +4151,17 @@ function jobPhaseKey(phase) {
                   ),
                 ),
                 h('div', { className: 'pd-group-title' }, skillRootTitle(group.root, t)),
+                external
+                  ? h('span', { className: 'pd-badge-external' }, t('skillExternal'))
+                  : null,
                 h('div', { className: 'pd-group-count' }, String(group.skills.length)),
               ),
               h(
                 'div',
                 { className: 'pd-group-note', title: group.root.path },
-                group.root.path + (allShadowed ? ' · ' + t('skillShadowed') : ''),
+                group.root.path +
+                  (external ? ' · ' + t('skillManagedBy', { tool: skillRootTitle(group.root, t) }) : '') +
+                  (allShadowed ? ' · ' + t('skillShadowed') : ''),
               ),
             ),
             isCollapsed ? null : h('div', null, group.skills.map((skill) => skillRowNode(group.root, skill))),

@@ -503,6 +503,11 @@ export function updatableTotal(updates, extras, isWatched) {
  */
 export function skillRootTitle(root, t) {
   const key = root !== null && typeof root === 'object' ? String(root.key ?? '') : '';
+  // 外部工具那一组的标题就是工具名（Codex / Claude Code …）。产品名不翻译，
+  // 也不该被字典里漏掉一个键就退化成 "external:codex"。
+  if (root !== null && typeof root === 'object' && typeof root.tool === 'string' && root.tool !== '') {
+    return root.tool;
+  }
   if (key !== '') {
     const lookup = (name) => {
       const translated = t('skillRoot:' + name);

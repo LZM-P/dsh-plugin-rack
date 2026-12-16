@@ -173,6 +173,20 @@ check(CSS.includes('.pd-spin-live'), 'the row actually being installed has its o
   check(panel.includes('job.installing'), 'the update badge follows the current round')
 }
 check(CSS.includes('.pd-tag-warn'), 'the switched-off tag reuses the warn tag style')
+// 回归：`.pd-group-head` 曾经少了右括号，把 `.pd-title-row` 整条规则吞进声明
+// 里。标题行、徽章、计数都在那条规则上，吞掉之后它们会掉到各自独立的行。
+check(
+  CSS.includes('.pd-group-head{display:flex;flex-direction:column;gap:5px;padding:9px 14px 7px;background:'),
+  'the group header rule is closed on its own line',
+)
+check(
+  CSS.includes('.pd-title-row{display:flex;align-items:center;gap:8px;min-width:0}'),
+  'the title row is its own rule again',
+)
+check(
+  CSS.includes('.pd-group-external .pd-group-note'),
+  'the external group states its note in a lighter-than-default tier',
+)
 {
   for (const [locale, dict] of Object.entries(DICT)) {
     for (const key of ['offlineTag', 'offlineHint']) {
